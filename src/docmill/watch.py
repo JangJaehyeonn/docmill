@@ -89,13 +89,17 @@ def scan_once(
     ext: str = ".xlsx",
     home: Path | None = None,
     on_handled: Callable[[], None] | None = None,
+    should_stop: Callable[[], bool] = lambda: False,
 ) -> int:
     """감시 폴더를 한 번 훑어 처리하지 않은 새 파일을 실행한다. 처리한 개수를 돌려준다.
 
     `on_handled`는 파일 하나를 처리할 때마다(다음 파일 전에) 호출된다. 상태 저장용이다.
+    `should_stop`이 True면 다음 파일을 시작하지 않는다 (남은 파일은 처리한 것으로 표시하지 않는다).
     """
     handled = 0
     for file in sorted(watch_dir.iterdir()):
+        if should_stop():
+            break
         if not file.is_file() or file.name.startswith((".", "~$")) or file.suffix.lower() != ext:
             continue
         if not _stable(file, sizes):
@@ -140,5 +144,8 @@ def watch(
             ext,
             home,
             on_handled=lambda: _save_state(state_file, seen),
+            should_stop=should_stop,
         )
+        if should_stop():
+            break
         time.sleep(poll)
