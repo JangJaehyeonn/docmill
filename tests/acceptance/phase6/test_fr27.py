@@ -103,14 +103,20 @@ def test_cell_edit_and_save_updates_original_xlsx(
     name_box.fill("D1")
     name_box.press("Enter")
     # 이름 상자 Enter 직후 바로 입력하면 ONLYOFFICE가 셀 입력을 받기 전이라 첫 글자들이 사라져
-    # 간헐 실패한다 (#162, 실패 파일의 D1 = "ill-fr27-marker"). D1이 선택된 것을 확인한 뒤
-    # 수식 입력줄을 눌러 그 셀에 입력한다 (셀 편집 동작은 같다).
+    # 간헐 실패한다 (#162, 실패 파일의 D1 = "ill-fr27-marker"). 그래서 수식 입력줄을 눌러 D1에 입력하고,
+    # 입력줄에 표시 문자열이 전부 들어간 것을 확인한 뒤에 Enter로 셀 편집을 끝낸다 (셀 편집 동작은 같다).
+    bar = editor.locator("#ce-cell-content")
     end = time.monotonic() + 10
-    while name_box.input_value() != "D1" and time.monotonic() < end:
-        time.sleep(0.2)
-    assert name_box.input_value() == "D1", "D1이 선택돼야 한다"
-    editor.locator("#ce-cell-content").click()
-    page.keyboard.type(marker)
+    while time.monotonic() < end:
+        bar.click()
+        bar.press("Control+A")
+        bar.press("Delete")
+        page.keyboard.type(marker, delay=20)
+        if bar.input_value() == marker:
+            break
+        time.sleep(0.5)
+    assert bar.input_value() == marker, "수식 입력줄에 표시 문자열이 전부 들어가야 한다"
+    assert name_box.input_value() == "D1", "입력 대상은 D1 셀이어야 한다"
     page.keyboard.press("Enter")
     page.get_by_role("button", name="저장").click()
     saved = ws / "sales_q3.xlsx"
