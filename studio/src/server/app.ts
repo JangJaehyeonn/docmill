@@ -680,6 +680,7 @@ async function saveCallback(
     url?: unknown;
     key?: unknown;
     userdata?: unknown;
+    forcesavetype?: unknown;
   };
   console.error("저장 콜백 수신: status=%s", String(body.status));
   const server = normalizeUrl(opts.onlyofficeUrl);
@@ -694,12 +695,23 @@ async function saveCallback(
     if (!file) return;
     // 열려 있는 편집 세션의 키와 일치하는 콜백만 받는다.
     if (typeof body.key !== "string" || sessionKeys.get(file.rel) !== body.key) {
+      console.error("저장 콜백 거부: %s 편집 세션 키 불일치 (status=%s)", file.rel, String(body.status));
       return sendJson(res, 403, { error: "편집 세션과 일치하지 않는 저장 요청입니다." });
     }
     try {
       const download = await fetch(rebaseDownloadUrl(body.url, server));
       if (!download.ok) throw new Error(`내려받기 실패 (${download.status})`);
       const bytes = Buffer.from(await download.arrayBuffer());
+      // 진단용 (#162): 받은 파일 크기·지문과, 이 콜백이 기다리는 강제 저장 요청의 것인지 남긴다.
+      const own = typeof body.userdata === "string" && saveWaiters.has(body.userdata);
+      console.error(
+        "저장 콜백 내려받음: %s %d바이트 sha256=%s forcesavetype=%s 요청 일치=%s",
+        file.rel,
+        bytes.length,
+        createHash("sha256").update(bytes).digest("hex").slice(0, 12),
+        String(body.forcesavetype ?? "-"),
+        body.userdata === undefined ? "없음" : own ? "예" : "아니오",
+      );
       const kept = await withFileLock(file.rel, async () => {
         // 내려받는 사이 갱신 등으로 세션이 끝났다면 이 저장은 버린다 (갱신 결과를 덮지 않는다).
         if (sessionKeys.get(file.rel) !== body.key) return false;
@@ -710,7 +722,10 @@ async function saveCallback(
       });
       notifySaveWaiter(body.userdata, kept);
       // 파일에 쓰지 않은 저장은 문서 서버에도 성공으로 알리지 않는다.
-      if (!kept) return sendJson(res, 200, { error: 1 });
+      if (!kept) {
+        console.error("저장 콜백 버림: %s 내려받는 사이 편집 세션이 끝남", file.rel);
+        return sendJson(res, 200, { error: 1 });
+      }
     } catch (err) {
       console.error("저장 콜백 처리 실패:", err);
       notifySaveWaiter(body.userdata, false);
