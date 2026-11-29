@@ -102,9 +102,9 @@ def test_cell_edit_and_save_updates_original_xlsx(
     name_box.click()
     name_box.fill("D1")
     name_box.press("Enter")
-    # 이름 상자 Enter 뒤 포커스가 표로 넘어가는 시점이 일정하지 않다. 포커스가 이름 상자에 남은 채
-    # 입력하면 표시 문자열이 셀이 아니라 이름 정의로 들어가 간헐 실패한다 (#162). D1이 선택된 것을
-    # 확인한 뒤 수식 입력줄을 눌러 그 셀에 입력한다 (셀 편집 동작은 같다).
+    # 이름 상자 Enter 직후 바로 입력하면 ONLYOFFICE가 셀 입력을 받기 전이라 첫 글자들이 사라져
+    # 간헐 실패한다 (#162, 실패 파일의 D1 = "ill-fr27-marker"). D1이 선택된 것을 확인한 뒤
+    # 수식 입력줄을 눌러 그 셀에 입력한다 (셀 편집 동작은 같다).
     end = time.monotonic() + 10
     while name_box.input_value() != "D1" and time.monotonic() < end:
         time.sleep(0.2)
