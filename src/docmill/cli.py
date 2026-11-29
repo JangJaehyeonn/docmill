@@ -274,6 +274,7 @@ def watch_cmd(
 ) -> None:
     """감시 폴더에 새 파일이 들어오면 레시피를 자동 실행합니다. 종료하려면 Ctrl+C. FR-50."""
     import contextlib
+    import signal
     from pathlib import Path
 
     from docmill.watch import watch
@@ -281,8 +282,15 @@ def watch_cmd(
     folder = Path(watch_dir)
     folder.mkdir(parents=True, exist_ok=True)
     typer.echo(f"감시 시작: {folder}", err=True)
+    stop = False
+
+    def _request_stop(_signum: int, _frame: object) -> None:
+        nonlocal stop
+        stop = True  # let the in-flight run finish and be logged before exiting
+
+    signal.signal(signal.SIGTERM, _request_stop)
     with contextlib.suppress(KeyboardInterrupt):
-        watch(recipe, folder, Path(out), ext=ext.lower())
+        watch(recipe, folder, Path(out), ext=ext.lower(), should_stop=lambda: stop)
 
 
 recipes_app = typer.Typer(help="저장된 레시피를 관리합니다.", invoke_without_command=True)
