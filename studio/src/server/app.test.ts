@@ -5,7 +5,8 @@ import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { format } from "node:util";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp, isLoopback } from "./app";
 
 let lastWorkspace = "";
@@ -290,6 +291,41 @@ describe("createApp", () => {
         expect(readFileSync(path.join(lastWorkspace, "a.xlsx"), "utf8")).toBe("saved-content");
       }
     } finally {
+      fake.close();
+    }
+  });
+
+  it("저장 콜백 처리 결과를 진단 로그로 남긴다 (받은 크기·지문·요청 일치, 세션 키 불일치)", async () => {
+    let cfg: { document: { key: string }; editorConfig: { callbackUrl: string } } | undefined;
+    let base = "";
+    const fake = await fakeDocServer(
+      "callback",
+      () => `${base}/onlyoffice/callback${new URL(cfg?.editorConfig.callbackUrl ?? "http://x").search}`,
+      () => cfg?.document.key ?? "",
+    );
+    const logs: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      logs.push(format(...args));
+    });
+    try {
+      server = makeApp({ onlyofficeUrl: fake.url, saveWaitMs: 2000 });
+      const port = await listen(server);
+      base = `http://127.0.0.1:${port}`;
+      cfg = ((await (await fetch(`${base}/api/editor-config?path=a.xlsx`)).json()) as { config: typeof cfg }).config;
+      expect((await fetch(`${base}/api/save?path=a.xlsx`, { method: "POST" })).status).toBe(200);
+      const sha = createHash("sha256").update("saved-content").digest("hex").slice(0, 12);
+      expect(logs.some((l) => l.includes("저장 콜백 내려받음") && l.includes(`sha256=${sha}`) && l.includes("요청 일치=예"))).toBe(true);
+      expect(logs.some((l) => l.includes("a.xlsx 13바이트"))).toBe(true);
+      // 다른 세션 키로 온 콜백은 403과 함께 거부 로그를 남긴다.
+      const search = new URL(cfg?.editorConfig.callbackUrl ?? "http://x").search;
+      const bad = await fetch(`${base}/onlyoffice/callback${search}`, {
+        method: "POST",
+        body: JSON.stringify({ status: 6, key: "other-key", url: `${fake.url}/saved.xlsx` }),
+      });
+      expect(bad.status).toBe(403);
+      expect(logs.some((l) => l.includes("저장 콜백 거부"))).toBe(true);
+    } finally {
+      spy.mockRestore();
       fake.close();
     }
   });
