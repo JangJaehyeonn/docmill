@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import html
 import os
 import re
 import shutil
@@ -74,6 +75,31 @@ def _sheet_strings(path: Path) -> list[str]:
     return out
 
 
+def _cell_text(path: Path, ref: str) -> str | None:
+    """첫 시트의 셀 글자 (공유 문자열·인라인 문자열·값). 셀이 없으면 None."""
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        sheet = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        shared_xml = (
+            z.read("xl/sharedStrings.xml").decode("utf-8")
+            if "xl/sharedStrings.xml" in names
+            else ""
+        )
+    shared = [
+        "".join(re.findall(r"<t[^>]*>([^<]*)</t>", si))
+        for si in re.findall(r"<si>(.*?)</si>", shared_xml, re.S)
+    ]
+    m = re.search(rf'<c r="{ref}"([^>]*?)(?:/>|>(.*?)</c>)', sheet, re.S)
+    if not m:
+        return None
+    attrs, body = m.group(1), m.group(2) or ""
+    if 't="s"' in attrs:
+        v = re.search(r"<v>(\d+)</v>", body)
+        return html.unescape(shared[int(v.group(1))]) if v else None
+    text = re.findall(r"<t[^>]*>([^<]*)</t>", body) or re.findall(r"<v>([^<]*)</v>", body)
+    return html.unescape("".join(text)) if text else None
+
+
 @pytest.mark.fr("FR-27")
 def test_editors_become_ready_for_each_document_type(
     start_studio: Callable[..., str], page: Any, tmp_path: Path
@@ -116,7 +142,6 @@ def test_cell_edit_and_save_updates_original_xlsx(
             break
         time.sleep(0.5)
     assert bar.input_value() == marker, "수식 입력줄에 표시 문자열이 전부 들어가야 한다"
-    assert name_box.input_value() == "D1", "입력 대상은 D1 셀이어야 한다"
     page.keyboard.press("Enter")
     page.get_by_role("button", name="저장").click()
     saved = ws / "sales_q3.xlsx"
@@ -126,6 +151,7 @@ def test_cell_edit_and_save_updates_original_xlsx(
             break
         time.sleep(1)
     assert any(marker in text for text in _sheet_strings(saved)), "60초 안에 원본에 반영돼야 한다"
+    assert _cell_text(saved, "D1") == marker, "표시 문자열은 D1 셀에 그대로 저장돼야 한다"
     assert re.search(r"부서", "".join(_sheet_strings(saved))), "기존 내용은 유지돼야 한다"
 
 
