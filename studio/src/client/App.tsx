@@ -4,7 +4,7 @@ import { ChatPanel } from "./ChatPanel";
 import { ExportDialog } from "./ExportDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { createLatestGate } from "./similar";
-import { hasOfficePending, officeTrace, waitOfficeSynced } from "./officeSync";
+import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOfficeSynced } from "./officeSync";
 import { HwpEditor } from "./HwpEditor";
 import {
   beginSave,
@@ -329,7 +329,16 @@ export function App() {
       const synced = await waitOfficeSynced(path, 15_000);
       // 서버는 문서 서버가 파일을 다 쓴 뒤에 응답한다. sync·trace는 진단 로그용이다 (#162).
       const diag = `&sync=${synced ? 1 : 0}&trace=${encodeURIComponent(officeTrace(path))}`;
-      const res = await fetch(`/api/save?path=${encodeURIComponent(path)}${diag}`, { method: "POST" });
+      // 지난 저장 뒤 편집이 없었으면 서버가 "변경 없음"을 오래 기다리지 않게 알린다.
+      const editedFlag = `&edited=${officeEdited(path) ? 1 : 0}`;
+      const mark = takeOfficeEdited(path);
+      const res = await fetch(`/api/save?path=${encodeURIComponent(path)}${diag}${editedFlag}`, {
+        method: "POST",
+      }).catch((err: unknown) => {
+        mark.restore();
+        throw err;
+      });
+      if (!res.ok) mark.restore();
       const body = (await res.json()) as { error?: string };
       if (res.ok && !synced) {
         setSaveMessage("저장했지만 최근 편집이 문서 서버에 다 닿지 않아 파일에 빠졌을 수 있어요. 잠시 뒤 다시 저장해 주세요.");

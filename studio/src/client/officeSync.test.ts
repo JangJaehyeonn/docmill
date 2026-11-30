@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { clearOfficePending, setOfficePending, waitOfficeSynced } from "./officeSync";
+import {
+  clearOfficePending,
+  officeEdited,
+  setOfficePending,
+  takeOfficeEdited,
+  waitOfficeSynced,
+} from "./officeSync";
 
 describe("officeSync", () => {
   it("resolves immediately when nothing is pending", async () => {
@@ -61,5 +67,26 @@ describe("officeSync settle (#162)", () => {
     setOfficePending("stuck.xlsx", false);
     setTimeout(() => setOfficePending("stuck.xlsx", true), 10);
     expect(await waitOfficeSynced("stuck.xlsx", 150, 400)).toBe(false);
+  });
+});
+
+describe("officeEdited", () => {
+  it("remembers edits until a save request takes them, and restores on failure", () => {
+    expect(officeEdited("e.xlsx")).toBe(false);
+    setOfficePending("e.xlsx", false);
+    expect(officeEdited("e.xlsx")).toBe(false);
+    setOfficePending("e.xlsx", true);
+    setOfficePending("e.xlsx", false);
+    expect(officeEdited("e.xlsx")).toBe(true);
+    const mark = takeOfficeEdited("e.xlsx");
+    expect(officeEdited("e.xlsx")).toBe(false);
+    mark.restore();
+    expect(officeEdited("e.xlsx")).toBe(true);
+    takeOfficeEdited("e.xlsx");
+    takeOfficeEdited("e.xlsx").restore(); // 표시가 없던 저장의 실패는 표시를 만들지 않는다
+    expect(officeEdited("e.xlsx")).toBe(false);
+    setOfficePending("e.xlsx", true);
+    clearOfficePending("e.xlsx");
+    expect(officeEdited("e.xlsx")).toBe(false);
   });
 });

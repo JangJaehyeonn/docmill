@@ -217,6 +217,32 @@ describe("createApp", () => {
     }
   });
 
+  it("편집이 없었다고 알린 저장은 error 4(변경 없음)를 오래 기다리지 않는다", async () => {
+    let calls = 0;
+    const fake = http.createServer((_req, res) => {
+      calls += 1;
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ error: 4 }));
+    });
+    const fakePort = await new Promise<number>((resolve) =>
+      fake.listen(0, "127.0.0.1", () => resolve((fake.address() as AddressInfo).port)),
+    );
+    try {
+      server = makeApp({ onlyofficeUrl: `http://127.0.0.1:${fakePort}` });
+      const port = await listen(server);
+      const base = `http://127.0.0.1:${port}`;
+      await fetch(`${base}/api/editor-config?path=a.xlsx`);
+      const started = Date.now();
+      const r = await fetch(`${base}/api/save?path=a.xlsx&edited=0`, { method: "POST" });
+      expect(r.status).toBe(200);
+      expect(await r.json()).toEqual({ ok: true, unchanged: true });
+      expect(calls).toBe(3); // 첫 요청 + 다시 확인 2번
+      expect(Date.now() - started).toBeLessThan(5000);
+    } finally {
+      fake.close();
+    }
+  });
+
   /** 가짜 문서 서버: 강제 저장을 받으면 error 0을 돌려주고, mode에 따라 저장 콜백을 보낸다. */
   async function fakeDocServer(
     mode: "callback" | "silent" | "bad-download" | "late-session" | "stale-callback",

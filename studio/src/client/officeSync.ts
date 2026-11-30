@@ -19,11 +19,26 @@ export function officeTrace(path: string): string {
 
 const opened = Date.now();
 
+/** 마지막 저장 요청 뒤에 편집 알림(true)이 있었던 문서. */
+const edited = new Set<string>();
+
+/** 마지막 저장 요청 뒤에 편집이 있었으면 true. 서버는 false일 때 "변경 없음"을 오래 기다리지 않는다. */
+export function officeEdited(path: string): boolean {
+  return edited.has(path);
+}
+
+/** 저장 요청을 보낼 때 편집 표시를 지운다. 저장이 실패하면 `restore`로 되돌린다. */
+export function takeOfficeEdited(path: string): { restore: () => void } {
+  const was = edited.delete(path);
+  return { restore: () => void (was && edited.add(path)) };
+}
+
 export function setOfficePending(path: string, value: boolean): void {
   const trace = traces.get(path) ?? [];
   trace.push(`${value ? "t" : "f"}+${Date.now() - opened}`);
   traces.set(path, trace.slice(-24));
   pending.set(path, value);
+  if (value) edited.add(path);
   for (const notify of [...(events.get(path) ?? [])]) notify(value);
   if (!value) {
     for (const wake of [...(waiters.get(path) ?? [])]) wake(true);
@@ -33,6 +48,7 @@ export function setOfficePending(path: string, value: boolean): void {
 /** 편집기를 닫을 때 상태를 지우고 기다리던 쪽을 깨운다. */
 export function clearOfficePending(path: string): void {
   pending.delete(path);
+  edited.delete(path);
   for (const notify of [...(events.get(path) ?? [])]) notify(null);
   // 편집기가 닫힌 것이지 동기화가 끝난 것이 아니므로 false 로 깨운다.
   for (const wake of [...(waiters.get(path) ?? [])]) wake(false);
