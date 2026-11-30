@@ -94,6 +94,38 @@ def export_doc_command(
     typer.echo(out)
 
 
+@app.command("trash")
+def trash_command(
+    path: str = typer.Argument(..., help="휴지통으로 옮길 파일 경로"),
+    workspace: str = typer.Option(..., "--workspace", help="작업 폴더"),
+) -> None:
+    """파일을 지우지 않고 `<작업 폴더>/.docmill/trash/`로 옮깁니다 (studio가 쓴다). FR-51."""
+    from docmill.runlog import logged
+    from docmill.tools.trash import TrashError, trash_file
+
+    try:
+        typer.echo(logged(trash_file, ai_used=False)(path, workspace))
+    except TrashError as exc:
+        typer.echo(f"실패: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("restore")
+def restore_command(
+    path: str = typer.Argument(..., help="되돌릴 휴지통 파일 경로"),
+    workspace: str = typer.Option(..., "--workspace", help="작업 폴더"),
+) -> None:
+    """휴지통 파일을 원래 위치로 되돌립니다 (studio가 쓴다). FR-51."""
+    from docmill.runlog import logged
+    from docmill.tools.trash import TrashError, restore_file
+
+    try:
+        typer.echo(logged(restore_file, ai_used=False)(path, workspace))
+    except TrashError as exc:
+        typer.echo(f"실패: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 @app.command("refresh-links")
 def refresh_links_command(
     path: str = typer.Argument(..., help="새 숫자로 고칠 문서 경로"),
