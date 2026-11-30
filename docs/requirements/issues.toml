@@ -769,3 +769,85 @@ acceptance = [
   "`make_translation_notes`가 hwp·docx 원본으로 `<이름>.ko.notes.docx`를 만들고, '핵심 요약'·'용어 정리'·'원문·번역 대조' 제목과 원문·번역·위치 열의 대조표가 있으며, provenance `sentences`에 행마다 원본 파일과 위치가 기록된다",
   "studio에서 docx 탭을 열고 채팅의 [번역하기]를 누르면 에이전트 입력에 그 파일 경로와 '번역'이 들어간다",
 ]
+
+# ── Phase 11: 월간 실적 보고 한 번에 (엑셀 취합 → 분석 → 한글·PPT) ──
+
+[[requirement]]
+id = "FR-53"
+title = "부서 파일 취합 (consolidate_workbooks)"
+area = "도구"
+priority = "필수"
+phase = 11
+detail = "여러 부서가 보낸 엑셀을 하나로 합치는 업무 도구 `consolidate_workbooks(sources, out, key=None, column_map=None, expected=None)`. sources는 xlsx 경로 목록이거나 폴더 하나(폴더 안 xlsx를 이름순으로, out은 제외). 각 파일 첫 시트 1행을 머리글로 읽고, 첫 파일 머리글을 표준 열로 삼는다. column_map({원래 이름: 표준 이름})으로 이름이 다른 열을 맞춘다. 표준에 없는 열과 파일에 빠진 표준 열은 `mismatched`에 보고한다. 결과 xlsx 첫 시트는 표준 열 + 마지막 `출처` 열(원본 파일 이름)이고 행은 파일 순서·행 순서다. key(열 이름 목록)가 같은 행은 `duplicates`, 숫자 열(첫 파일에서 숫자인 열)에 숫자가 아닌 값은 `invalid`(파일·셀), expected(첫 key 열에 있어야 할 값 목록)에 없는 값은 `missing`으로 돌려준다. 결과의 숫자 칸마다 원본 파일·셀을 provenance `numbers`(FR-21 형식)에 기록한다. 같은 입력이면 같은 셀 값을 낸다."
+depends = ["FR-05", "FR-21"]
+acceptance = [
+  "부서 파일 3개를 주면 결과 xlsx에 표준 머리글 + `출처` 열과 모든 행이 파일 순서대로 있다",
+  "폴더를 주면 그 안 xlsx를 이름순으로 취합한다",
+  "column_map으로 `부서명→부서`, `금액→매출`을 주면 그 파일 값이 표준 열에 들어가고, 맞추지 못한 열은 `mismatched`에 파일 이름과 함께 나온다",
+  "key=[부서, 월]이 같은 행이 두 파일에 있으면 `duplicates`에 그 값과 두 파일이 나온다",
+  "숫자 열에 `12O0` 같은 값이 있으면 `invalid`에 파일과 셀 주소가 나온다",
+  "expected에 있지만 어느 파일에도 없는 부서는 `missing`에 나온다",
+  "결과의 숫자 칸마다 provenance `numbers`에 원본 파일과 셀이 기록된다",
+]
+
+[[requirement]]
+id = "FR-54"
+title = "기간 비교 분석 (compare_periods)"
+area = "도구"
+priority = "필수"
+phase = 11
+detail = "이번 달과 지난달 엑셀을 group_by 열 기준 value 합계로 비교하는 업무 도구 `compare_periods(current, previous, group_by, value, out, threshold=30)`. 결과 xlsx 첫 시트 머리글은 `구분·전월·당월·증감·증감률`이고, 행은 이번 달에 처음 나온 순서, 지난달에만 있는 구분은 그 뒤에 붙인다. 없는 쪽 합계는 0으로 본다(지난달에만 있으면 당월 0, 이번 달에만 있으면 전월 0). 증감은 당월-전월, 증감률은 (당월-전월)/전월×100을 소수 첫째 자리로 반올림하고, 전월이 0이면 비운다(null). 결과 JSON은 `rows`(group·previous·current·change·change_pct), `outliers`(|증감률| ≥ threshold), `new`(이번 달에만), `dropped`(지난달에만)를 담는다. 전월·당월 칸은 provenance `numbers`에 원본 파일·범위·집계 방식을 기록한다 (FR-37로 갱신 가능)."
+depends = ["FR-05", "FR-21"]
+acceptance = [
+  "두 달 파일을 주면 결과 xlsx 머리글이 `구분·전월·당월·증감·증감률`이고 각 구분의 합계·증감·증감률이 맞다",
+  "증감률은 소수 첫째 자리로 반올림되고, 전월이 없는 구분은 증감률이 비어 있으며 `new`에 나온다",
+  "지난달에만 있는 구분은 마지막 행들에 나오고 `dropped`에 나온다",
+  "threshold=30일 때 증감률 절댓값이 30 이상인 구분만 `outliers`에 나온다",
+  "같은 입력이면 `rows`와 결과 셀 값이 같다",
+]
+
+[[requirement]]
+id = "FR-55"
+title = "한글 보고서 생성 (make_hwpx_report)"
+area = "도구"
+priority = "필수"
+phase = 11
+detail = "엑셀 표로 한글 보고서(hwpx)를 만드는 업무 도구 `make_hwpx_report(source, group_by, value, title, out, sentences=None, template=None)`. hwp 바이너리 저장 제약을 피하려고 hwpx(OWPML) 형식으로 쓴다. 문서 순서: 제목 문단, sentences 문단들, group_by별 value 합계 요약 줄(`<구분>: <합계>`, 천 단위 쉼표), source 첫 시트 전체를 담은 표(머리글 포함). template(hwpx)을 주면 그 문서에서 글자가 정확히 `{{제목}}`·`{{본문}}`·`{{요약}}`·`{{표}}`인 문단을 각각 제목·문장들·요약 줄·표로 바꾸고 다른 문단과 서식은 그대로 둔다. 요약 줄 숫자는 provenance `numbers`(FR-21 형식, 위치는 문단 번호)에 원본 범위·집계 방식을 기록한다. 결과는 docmill의 한글 읽기(rhwp)로 열 수 있어야 한다."
+depends = ["FR-21", "FR-35"]
+acceptance = [
+  "sales_q3.xlsx로 만든 hwpx를 `verify_numbers`(document=hwpx, source=xlsx, 부서·매출)로 검사하면 불일치가 없고 부서 수만큼 대조된다",
+  "hwpx 본문에 제목과 sentences 문장이 있고, 표에 원본 머리글과 모든 행의 값이 있다",
+  "`{{제목}}`·`{{본문}}`·`{{요약}}`·`{{표}}` 문단과 다른 문단이 있는 hwpx를 template으로 주면 자리 표시가 채워지고 다른 문단은 그대로 남는다",
+  "요약 줄마다 provenance `numbers`에 원본 파일·범위·집계 방식이 기록된다",
+  "out이 .hwpx가 아니거나 group_by 열이 없으면 파일을 만들지 않고 실패 단계와 원인을 돌려준다",
+]
+
+[[requirement]]
+id = "FR-56"
+title = "원본 하나로 보고서·발표자료 함께 갱신"
+area = "도구"
+priority = "필수"
+phase = 11
+detail = "살아 있는 문서(FR-37)를 한글 보고서까지 넓힌다. `refresh_links`가 make_hwpx_report로 만든 hwpx의 요약 줄·표 숫자도 원본 최신 값으로 고친다. 또 `refresh_links(source=<엑셀>, workspace=<폴더>)`처럼 원본을 주면 작업 폴더 안에서 그 원본을 출처로 쓰는 모든 문서(provenance가 있는 pptx·hwpx)를 한 번에 고치고, 결과 `documents`에 문서마다 `document`·`changes`·`warnings`를 돌려준다. 기존 `refresh_links(document=...)` 호출은 그대로 동작한다. studio의 '원본 바뀜' 알림(FR-37)에서 [모두 새로 고침]으로 이 기능을 부른다."
+depends = ["FR-37", "FR-55"]
+acceptance = [
+  "원본 엑셀 값을 바꾼 뒤 hwpx 보고서에 `refresh_links(document=hwpx)`를 부르면 요약 줄과 표의 해당 숫자가 바뀌고 `verify_numbers`가 불일치 없이 통과한다",
+  "같은 원본으로 만든 pptx와 hwpx가 작업 폴더에 있을 때 `refresh_links(source, workspace)`를 부르면 `documents`에 두 문서가 모두 나오고 둘 다 새 값으로 바뀐다",
+  "원본이 그대로면 `documents`의 `changes`가 모두 비어 있고 두 파일 바이트가 그대로다",
+  "작업 폴더 밖 문서는 고치지 않는다",
+]
+
+[[requirement]]
+id = "FR-57"
+title = "월간 실적 보고 레시피"
+area = "레시피"
+priority = "권장"
+phase = 11
+detail = "취합 → 기간 비교 → 한글 보고서 → PPT를 레시피 하나로 저장하고 다음 달에 AI 없이 다시 실행한다. consolidate_workbooks·compare_periods·make_hwpx_report를 레시피 도구에 넣는다. 저장할 때 입력 파일 인자(sources·current·previous 포함)는 `$변수`로 바꾸고(sources·current 중 첫 입력은 `$input`, previous는 `$previous`), 앞 단계 결과 경로와 같은 인자는 `$stepN`(N은 1부터)으로 바꾸며, 결과 경로 인자(out)는 저장하지 않고 실행할 때 실행 폴더 안에 정한다. `run_recipe(recipe, input, out_dir=None, inputs=None)`의 inputs({이름: 경로})로 `$previous` 같은 추가 변수를 준다. 결과 JSON `outputs`에 단계별 결과 파일 경로를 순서대로 담고, out_dir을 주면 모두 그 폴더에 복사한다. CLI `docmill run`은 `--set 이름=경로`로 추가 변수를 받는다."
+depends = ["FR-10", "FR-53", "FR-54", "FR-55"]
+acceptance = [
+  "한 세션에서 consolidate_workbooks(폴더) → compare_periods → make_hwpx_report → excel_to_report_ppt를 부르고 save_recipe 하면 레시피 단계에 `$input`·`$previous`·`$step1`·`$step2`가 있고 절대 경로가 없다",
+  "다음 달 폴더와 inputs={previous: 지난달 취합본}으로 run_recipe 하면 `outputs`에 xlsx 2개·hwpx·pptx가 순서대로 있고 out_dir에 복사된다",
+  "run_recipe로 만든 hwpx·pptx를 `verify_numbers`(source=그 실행의 비교 결과, 구분·당월)로 검사하면 불일치가 없다",
+  "`$previous`를 주지 않으면 실행하지 않고 빠진 변수 이름을 돌려준다",
+]
