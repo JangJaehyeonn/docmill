@@ -151,7 +151,7 @@ export function ChatPanel(props: {
         </div>
       )}
       <div className="suggestions">
-        <button type="button" disabled={busy || !props.active} onClick={() => void runPreflightCheck()}>
+        <button type="button" className="ghost" disabled={busy || !props.active} onClick={() => void runPreflightCheck()}>
           보내기 전 점검
         </button>
       </div>
@@ -220,9 +220,9 @@ export function ChatPanel(props: {
       >
         <label>
           메시지
-          <textarea value={text} rows={3} onChange={(e) => setText(e.target.value)} />
+          <textarea value={text} rows={3} placeholder="예: 이 표로 보고서 PPT 만들어 줘" onChange={(e) => setText(e.target.value)} />
         </label>
-        <button type="submit" disabled={busy}>
+        <button type="submit" className="primary" disabled={busy}>
           보내기
         </button>
       </form>

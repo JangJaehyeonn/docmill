@@ -448,6 +448,10 @@ export function App() {
   return (
     <div className="app" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
       <header className="topbar">
+        <span className="brand">
+          <span className="brand-mark" aria-hidden="true" />
+          docmill <em>studio</em>
+        </span>
         <div role="tablist" aria-label="열린 파일" className="tabs">
           {tabState.tabs.map((t) => (
             <span key={t.path} className={t.path === tabState.active ? "tab active" : "tab"}>
@@ -610,18 +614,32 @@ export function App() {
               e.target.value = "";
             }}
           />
-          <button type="button" disabled={!activeEditing} onClick={() => setShowExport((v) => !v)}>
-            내보내기
-          </button>
-          <button type="button" onClick={() => setShowSettings((v) => !v)}>
-            설정
-          </button>
-          <h2>작업 폴더 파일</h2>
-          <ul aria-label="문서 파일 목록">
+          <div className="side-actions">
+            <button
+              type="button"
+              className="ghost"
+              aria-pressed={showExport}
+              disabled={!activeEditing}
+              onClick={() => setShowExport((v) => !v)}
+            >
+              내보내기
+            </button>
+            <button type="button" className="ghost" aria-pressed={showSettings} onClick={() => setShowSettings((v) => !v)}>
+              설정
+            </button>
+          </div>
+          <h2 className="side-title">작업 폴더 파일</h2>
+          <ul aria-label="문서 파일 목록" className="file-list">
             {files.map((f) => (
               <li key={f}>
-                <button className="file" onClick={() => void openPath(f)}>
-                  {f}
+                <button
+                  className={tabState.active === f ? "file current" : "file"}
+                  data-ext={extOf(f)}
+                  title={f}
+                  onClick={() => void openPath(f)}
+                >
+                  <FileIcon />
+                  <span className="file-name">{f}</span>
                 </button>
               </li>
             ))}
@@ -649,6 +667,7 @@ export function App() {
               <div className="editor-bar">
                 <button
                   type="button"
+                  className="primary"
                   disabled={savingPaths[active.path] === true}
                   onClick={() => void save(active.path)}
                 >
@@ -668,7 +687,7 @@ export function App() {
           ) : active && activeOffice ? (
             <>
               <div className="editor-bar">
-                <button type="button" onClick={() => void save(active.path)}>
+                <button type="button" className="primary" onClick={() => void save(active.path)}>
                   저장
                 </button>
                 {saveMessage && <span className="hint">{saveMessage}</span>}
@@ -755,21 +774,24 @@ export function App() {
           ) : active ? (
             <p className="hint">{active.name} — 문서 화면은 다음 단계에서 연결됩니다.</p>
           ) : (
-            <section aria-labelledby="recent-title" role="region" aria-label="최근 파일">
+            <section aria-labelledby="recent-title" role="region" aria-label="최근 파일" className="home">
               <h1>docmill studio</h1>
+              <p className="lead">엑셀·PPT·워드·한글 문서를 열고, 옆의 AI 채팅으로 작업을 맡기세요.</p>
               <h2 id="recent-title">최근 파일</h2>
               <p className="hint">목록에서 파일을 고르거나 이 화면으로 끌어다 놓으세요.</p>
-              <ul>
+              <ul className="file-grid">
                 {recent.map((f) => (
                   <li key={f}>
-                    <button className="file" onClick={() => void openPath(f)}>
-                      {f}
+                    <button className="file card" data-ext={extOf(f)} title={f} onClick={() => void openPath(f)}>
+                      <FileIcon />
+                      <span className="file-name">{f}</span>
                     </button>
                   </li>
                 ))}
               </ul>
               {recent.length === 0 && <p className="hint">아직 연 파일이 없습니다.</p>}
               <form
+                className="task-form"
                 onSubmit={(e) => {
                   e.preventDefault();
                   const q = taskName.trim();
@@ -787,12 +809,18 @@ export function App() {
               >
                 <label>
                   작업
-                  <input value={taskName} onChange={(e) => setTaskName(e.target.value)} />
+                  <input
+                    value={taskName}
+                    placeholder="예: 주간 보고"
+                    onChange={(e) => setTaskName(e.target.value)}
+                  />
                 </label>
-                <button type="submit">작업 시작</button>
+                <button type="submit" className="primary">
+                  작업 시작
+                </button>
               </form>
               {similar !== null && similar.length > 0 && (
-                <section role="region" aria-label="비슷한 문서">
+                <section role="region" aria-label="비슷한 문서" className="similar">
                   <h2>비슷한 문서</h2>
                   <p className="hint">이걸로 시작할까요?</p>
                   <ul>
@@ -842,4 +870,15 @@ export function App() {
       </div>
     </div>
   );
+}
+
+/** 파일 확장자(소문자). 파일 목록의 종류 표시에 쓴다. */
+function extOf(file: string): string {
+  const m = /\.([a-z0-9]+)$/i.exec(file);
+  return m ? (m[1] ?? "").toLowerCase() : "";
+}
+
+/** 파일 종류 아이콘. 색은 버튼의 data-ext로 정한다 (글자가 없어 버튼 이름에 섞이지 않는다). */
+function FileIcon() {
+  return <span className="file-icon" aria-hidden="true" />;
 }

@@ -77,7 +77,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
   if (!ready) return message ? <p role="alert" className="alert">{message}</p> : null;
 
   return (
-    <section role="region" aria-label="설정" className="alert settings">
+    <section role="region" aria-label="설정" className="panel settings">
       <label>
         부서 <input type="text" value={department} onChange={(e) => setDepartment(e.target.value)} />
       </label>
@@ -102,7 +102,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
       <label>
         문체 <input type="text" value={tone} onChange={(e) => setTone(e.target.value)} />
       </label>
-      <button type="button" onClick={() => void save()}>
+      <button type="button" className="primary" onClick={() => void save()}>
         저장
       </button>
       <button type="button" onClick={onClose}>
