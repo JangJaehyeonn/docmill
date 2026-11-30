@@ -13,12 +13,14 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-TRASH_DIR = (".docmill", "trash")
+META_DIR = ".docmill"
+TRASH_DIR = (META_DIR, "trash")
 LOCK_TIMEOUT = 10.0
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
@@ -136,7 +138,7 @@ def _move(root: Path, src: Path, dest: Path) -> Path:
 
 def _meta_dir(root: Path) -> Path:
     """`.docmill` 폴더를 돌려준다 (없으면 만든다). 링크이거나 폴더가 아니면 거부한다."""
-    meta = root / ".docmill"
+    meta = root / META_DIR
     if meta.is_symlink():
         raise TrashError("작업 폴더의 .docmill 폴더가 링크라서 쓸 수 없습니다.")
     try:
@@ -184,16 +186,15 @@ def _write_index(root: Path, index: dict[str, str]) -> None:
     if not index:
         path.unlink(missing_ok=True)
         return
-    temp = path.with_name(path.name + ".tmp")
-    temp.unlink(missing_ok=True)  # stale leftover; we hold the workspace lock
     data = json.dumps(index, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix="trash-origins.", suffix=".tmp")
+    temp = Path(name)
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
         os.replace(temp, path)
     except BaseException:
-        temp.unlink(missing_ok=True)
+        temp.unlink(missing_ok=True)  # only the file this call created
         raise
 
 
@@ -250,6 +251,11 @@ def _workspace_lock(root: Path) -> Iterator[None]:
             _unlock(handle)
 
 
+def _in_meta(rel: Path) -> bool:
+    """작업 폴더 기준 상대 경로가 `.docmill/` 아래(메타데이터)인지 본다."""
+    return bool(rel.parts) and rel.parts[0] == META_DIR
+
+
 def _save_or_undo(root: Path, index: dict[str, str], moved: Path, origin: Path) -> None:
     """기록을 저장한다. 실패하면 옮긴 파일을 원래 자리로 되돌리고 TrashError."""
     try:
@@ -271,6 +277,8 @@ def trash_file(path: str, workspace: str) -> str:
         if _inside(trash_root, src):
             raise TrashError("이미 휴지통에 있는 파일입니다.")
         rel = src.relative_to(root)
+        if _in_meta(rel):
+            raise TrashError("docmill 관리 파일(.docmill)은 지울 수 없습니다.")
         index = _read_index(root)
         dest = _move(root, src, trash_root / rel)
         stored = dest.relative_to(root).as_posix()
@@ -303,6 +311,8 @@ def restore_file(path: str, workspace: str) -> str:
         rel = Path(origin) if origin else src.relative_to(trash_root)
         if ".." in rel.parts or rel.is_absolute():
             raise TrashError("작업 폴더 밖으로는 되돌릴 수 없습니다.")
+        if _in_meta(rel):
+            raise TrashError("docmill 관리 폴더(.docmill)로는 되돌릴 수 없습니다.")
         dest = _move(root, src, root / rel)
         _save_or_undo(root, index, dest, src)
     return json.dumps(

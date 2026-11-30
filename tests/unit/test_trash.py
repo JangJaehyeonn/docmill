@@ -224,7 +224,7 @@ def test_index_write_failure_undoes_trash(tmp_path: Path, monkeypatch: pytest.Mo
     assert (tmp_path / "a.docx").read_text() == "two"
     assert not (tmp_path / ".docmill" / "trash" / "a (2).docx").exists()
     assert (tmp_path / ".docmill" / "trash-origins.json").exists() == before
-    assert not (tmp_path / ".docmill" / "trash-origins.json.tmp").exists()
+    assert list((tmp_path / ".docmill").glob("trash-origins.*.tmp")) == []
 
 
 def test_index_write_failure_undoes_restore(
@@ -273,3 +273,48 @@ def test_lock_keeps_every_index_entry_under_concurrency(tmp_path: Path) -> None:
     index = json.loads((ws / ".docmill" / "trash-origins.json").read_text())
     assert index == {r["trash"]: r["path"] for r in results}
     assert len(index) == 8
+
+
+def test_index_temp_does_not_delete_same_named_file(tmp_path: Path) -> None:
+    """임시 기록 파일은 호출마다 새 이름이라, 같은 이름의 파일을 지우거나 덮지 않는다."""
+    _collide(tmp_path)
+    meta = tmp_path / ".docmill"
+    (meta / "trash-origins.json.tmp").write_text("user data")
+    (tmp_path / "doc.docx").write_text("body")
+    (meta / "trash" / "doc.docx").write_text("older")
+    moved = json.loads(trash_file("doc.docx", str(tmp_path)))
+    back = json.loads(restore_file(moved["trash"], str(tmp_path)))
+    assert back["path"] == "doc.docx"
+    assert (tmp_path / "doc.docx").read_text() == "body"
+    assert (meta / "trash-origins.json.tmp").read_text() == "user data"
+    assert sorted(p.name for p in meta.glob("trash-origins.*.tmp")) == ["trash-origins.json.tmp"]
+
+
+@pytest.mark.parametrize(
+    "target", [".docmill/trash.lock", ".docmill/trash-origins.json", ".docmill/x.tmp"]
+)
+def test_refuses_docmill_metadata(tmp_path: Path, target: str) -> None:
+    _collide(tmp_path)
+    (tmp_path / ".docmill" / "trash.lock").touch()
+    (tmp_path / ".docmill" / "x.tmp").write_text("t")
+    (tmp_path / ".docmill" / "trash-origins.json").write_text("{}")
+    before = (tmp_path / target).read_bytes()
+    with pytest.raises(TrashError):
+        trash_file(target, str(tmp_path))
+    assert (tmp_path / target).read_bytes() == before
+
+
+def test_restore_refuses_docmill_destination(tmp_path: Path) -> None:
+    trash = tmp_path / ".docmill" / "trash"
+    (trash / ".docmill").mkdir(parents=True)
+    (trash / ".docmill" / "trash.lock").write_text("x")
+    with pytest.raises(TrashError):
+        restore_file(".docmill/trash/.docmill/trash.lock", str(tmp_path))
+    assert (trash / ".docmill" / "trash.lock").read_text() == "x"
+    (trash / "b.docx").write_text("b")
+    (tmp_path / ".docmill" / "trash-origins.json").write_text(
+        json.dumps({".docmill/trash/b.docx": ".docmill/trash-origins.json.tmp"})
+    )
+    with pytest.raises(TrashError):
+        restore_file(".docmill/trash/b.docx", str(tmp_path))
+    assert (trash / "b.docx").read_text() == "b"
