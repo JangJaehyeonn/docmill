@@ -8,12 +8,19 @@ AI는 부르지 않으며, 현재 시각·난수는 쓰지 않는다.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
+import sys
+import time
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 TRASH_DIR = (".docmill", "trash")
+LOCK_TIMEOUT = 10.0
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 class TrashError(Exception):
@@ -82,6 +89,22 @@ def _safe_parent(root: Path, parent: Path) -> None:
         raise TrashError("작업 폴더 밖으로는 옮길 수 없습니다.")
 
 
+def _copy_exclusive(src: Path, dest: Path) -> bool:
+    """dest 를 배타적으로 만들어 복사한다. 이미 있으면 False, 실패하면 만든 dest 만 지운다."""
+    try:
+        writer = open(dest, "xb")  # noqa: SIM115 - closed below
+    except FileExistsError:
+        return False
+    try:
+        with writer, open(src, "rb") as reader:
+            shutil.copyfileobj(reader, writer)
+        shutil.copystat(src, dest)
+    except OSError as exc:
+        dest.unlink(missing_ok=True)
+        raise TrashError("파일을 옮기지 못했습니다.") from exc
+    return True
+
+
 def _claim(src: Path, dest: Path) -> bool:
     """dest 를 덮어쓰지 않고 src 를 옮긴다. 이미 있으면 False."""
     try:
@@ -89,13 +112,13 @@ def _claim(src: Path, dest: Path) -> bool:
     except FileExistsError:
         return False
     except OSError:
-        try:
-            with open(src, "rb") as r, open(dest, "xb") as w:
-                shutil.copyfileobj(r, w)
-        except FileExistsError:
+        if not _copy_exclusive(src, dest):
             return False
-        shutil.copystat(src, dest)
-    src.unlink()
+    try:
+        src.unlink()
+    except OSError as exc:
+        dest.unlink(missing_ok=True)
+        raise TrashError("파일을 옮기지 못했습니다.") from exc
     return True
 
 
@@ -111,45 +134,153 @@ def _move(root: Path, src: Path, dest: Path) -> Path:
     return target
 
 
+def _meta_dir(root: Path) -> Path:
+    """`.docmill` 폴더를 돌려준다 (없으면 만든다). 링크이거나 폴더가 아니면 거부한다."""
+    meta = root / ".docmill"
+    if meta.is_symlink():
+        raise TrashError("작업 폴더의 .docmill 폴더가 링크라서 쓸 수 없습니다.")
+    try:
+        meta.mkdir(exist_ok=True)
+    except OSError as exc:
+        raise TrashError("작업 폴더의 .docmill 폴더를 만들지 못했습니다.") from exc
+    return meta
+
+
 def _index_path(root: Path) -> Path:
-    return root / ".docmill" / "trash-origins.json"
+    path = _meta_dir(root) / "trash-origins.json"
+    if path.is_symlink():
+        raise TrashError("휴지통 기록 파일이 링크라서 쓸 수 없습니다.")
+    return path
 
 
 def _read_index(root: Path) -> dict[str, str]:
+    """휴지통 기록을 읽는다. 파일이 없으면 빈 기록, 읽을 수 없거나 깨졌으면 TrashError."""
+    path = _index_path(root)
     try:
-        data = json.loads(_index_path(root).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        fd = os.open(path, os.O_RDONLY | _NOFOLLOW)
+    except FileNotFoundError:
         return {}
-    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+    except OSError as exc:
+        raise TrashError("휴지통 기록을 읽지 못했습니다.") from exc
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            data = json.loads(handle.read().decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        raise TrashError("휴지통 기록을 읽지 못했습니다.") from exc
+    if not isinstance(data, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+    ):
+        raise TrashError("휴지통 기록 형식이 맞지 않습니다.")
+    return dict(data)
 
 
 def _write_index(root: Path, index: dict[str, str]) -> None:
-    """휴지통 경로 → 원래 상대 경로 대응을 저장한다 (정렬해 재현 가능)."""
+    """휴지통 경로 → 원래 상대 경로 대응을 저장한다 (정렬해 재현 가능).
+
+    같은 폴더의 임시 파일을 배타적으로 만들어 쓴 뒤 이름 바꾸기로 교체하므로 링크를 따라가지 않는다.
+    실패하면 OSError 를 그대로 낸다.
+    """
     path = _index_path(root)
     if not index:
         path.unlink(missing_ok=True)
         return
-    path.write_text(json.dumps(index, ensure_ascii=False, sort_keys=True), encoding="utf-8")
+    temp = path.with_name(path.name + ".tmp")
+    temp.unlink(missing_ok=True)  # stale leftover; we hold the workspace lock
+    data = json.dumps(index, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(temp, path)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+
+
+def _try_lock(handle: Any) -> bool:
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _unlock(handle: Any) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    import fcntl
+
+    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+@contextlib.contextmanager
+def _workspace_lock(root: Path) -> Iterator[None]:
+    """같은 작업 폴더의 휴지통 기록을 동시에 고치지 않도록 프로세스 사이 잠금을 건다."""
+    lock = _meta_dir(root) / "trash.lock"
+    if lock.is_symlink():
+        raise TrashError("휴지통 잠금 파일이 링크라서 쓸 수 없습니다.")
+    try:
+        fd = os.open(lock, os.O_RDWR | os.O_CREAT | _NOFOLLOW, 0o644)
+    except OSError as exc:
+        raise TrashError("휴지통 잠금 파일을 만들지 못했습니다.") from exc
+    deadline = time.monotonic() + LOCK_TIMEOUT
+    with os.fdopen(fd, "r+b") as handle:
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise TrashError("같은 작업 폴더의 다른 삭제·되돌리기가 끝나지 않았습니다.")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(handle)
+
+
+def _save_or_undo(root: Path, index: dict[str, str], moved: Path, origin: Path) -> None:
+    """기록을 저장한다. 실패하면 옮긴 파일을 원래 자리로 되돌리고 TrashError."""
+    try:
+        _write_index(root, index)
+    except OSError as exc:
+        if _claim(moved, origin):
+            raise TrashError("휴지통 기록을 저장하지 못해 파일을 원래 자리에 두었습니다.") from exc
+        where = moved.relative_to(root).as_posix()
+        raise TrashError(f"휴지통 기록을 저장하지 못했습니다. 파일은 {where}에 있습니다.") from exc
 
 
 def trash_file(path: str, workspace: str) -> str:
     """파일을 휴지통으로 옮기고 `{"path", "trash"}`(작업 폴더 기준 상대 경로) JSON을 돌려준다."""
     root = _root(workspace)
-    src = _checked_file(root, path)
-    trash_root = root.joinpath(*TRASH_DIR)
-    if _inside(trash_root, src):
-        raise TrashError("이미 휴지통에 있는 파일입니다.")
-    rel = src.relative_to(root)
-    dest = _move(root, src, trash_root / rel)
-    index = _read_index(root)
-    stored = dest.relative_to(root).as_posix()
-    if dest != trash_root / rel:
-        index[stored] = rel.as_posix()
-    else:
-        index.pop(stored, None)
-    _write_index(root, index)
+    _checked_file(root, path)
+    with _workspace_lock(root):
+        src = _checked_file(root, path)
+        trash_root = root.joinpath(*TRASH_DIR)
+        if _inside(trash_root, src):
+            raise TrashError("이미 휴지통에 있는 파일입니다.")
+        rel = src.relative_to(root)
+        index = _read_index(root)
+        dest = _move(root, src, trash_root / rel)
+        stored = dest.relative_to(root).as_posix()
+        if dest != trash_root / rel:
+            index[stored] = rel.as_posix()
+        else:
+            index.pop(stored, None)
+        _save_or_undo(root, index, dest, src)
     return json.dumps(
-        {"path": rel.as_posix(), "trash": dest.relative_to(root).as_posix()},
+        {"path": rel.as_posix(), "trash": stored},
         ensure_ascii=False,
     )
 
@@ -160,19 +291,21 @@ def restore_file(path: str, workspace: str) -> str:
     원래 위치에 같은 이름이 이미 있으면 덮어쓰지 않고 ` (2)` 등을 붙인다.
     """
     root = _root(workspace)
-    src = _checked_file(root, path)
-    trash_root = root.joinpath(*TRASH_DIR)
-    if not _inside(trash_root, src) or src == trash_root:
-        raise TrashError("휴지통 안의 파일이 아닙니다.")
-    stored = src.relative_to(root).as_posix()
-    index = _read_index(root)
-    origin = index.pop(stored, None)
-    rel = Path(origin) if origin else src.relative_to(trash_root)
-    if ".." in rel.parts or rel.is_absolute():
-        raise TrashError("작업 폴더 밖으로는 되돌릴 수 없습니다.")
-    dest = _move(root, src, root / rel)
-    _write_index(root, index)
+    _checked_file(root, path)
+    with _workspace_lock(root):
+        src = _checked_file(root, path)
+        trash_root = root.joinpath(*TRASH_DIR)
+        if not _inside(trash_root, src) or src == trash_root:
+            raise TrashError("휴지통 안의 파일이 아닙니다.")
+        stored = src.relative_to(root).as_posix()
+        index = _read_index(root)
+        origin = index.pop(stored, None)
+        rel = Path(origin) if origin else src.relative_to(trash_root)
+        if ".." in rel.parts or rel.is_absolute():
+            raise TrashError("작업 폴더 밖으로는 되돌릴 수 없습니다.")
+        dest = _move(root, src, root / rel)
+        _save_or_undo(root, index, dest, src)
     return json.dumps(
-        {"path": dest.relative_to(root).as_posix(), "trash": src.relative_to(root).as_posix()},
+        {"path": dest.relative_to(root).as_posix(), "trash": stored},
         ensure_ascii=False,
     )
