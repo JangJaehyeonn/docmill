@@ -735,6 +735,9 @@ async function saveCallback(
   sendJson(res, 200, { error: 0 });
 }
 
+/** 편집이 없었다고 알린 저장에서 error 4(변경 없음)를 다시 확인하는 횟수 (1초 간격). */
+const UNEDITED_RETRY_FOUR = 2;
+
 async function commandForceSave(server: string, key: string, userdata: string): Promise<number> {
   const r = await fetch(`${server}/coauthoring/CommandService.ashx`, {
     method: "POST",
@@ -760,10 +763,13 @@ async function forceSave(
     // error 4 = 아직 반영할 변경이 없음. 편집 내용이 문서 서버에 닿을 시간을 주고 몇 번 다시 요청한다.
     // error 1 = 이 키의 편집 세션이 아직 문서 서버에 없음. 방금 한 편집이 아직 닿지 않았을 수도 있으므로
     // 잠깐(최대 retryOneSec초) 다시 요청하고, 그래도 1이면 편집이 없는 것으로 본다 (연 뒤 바로 점검하는 경우).
+    // 화면이 지난 저장 뒤 편집이 없었다고 알리면(edited=0) error 4는 정말 변경이 없는 것이므로 오래 기다리지 않는다
+    // (편집 없이 내보내기·점검할 때 30초씩 걸리던 문제). 알림이 없으면 예전처럼 넉넉히 기다린다.
     const retryOneSec = opts.forceSaveRetryOneSec ?? 5;
+    const retryFour = query.get("edited") === "0" ? UNEDITED_RETRY_FOUR : 30;
     let code = await commandForceSave(server, key, saved.token);
     const codes = [code];
-    for (let i = 0; i < 30 && (code === 4 || (code === 1 && i < retryOneSec)); i++) {
+    for (let i = 0; i < 30 && ((code === 4 && i < retryFour) || (code === 1 && i < retryOneSec)); i++) {
       await new Promise((r) => setTimeout(r, 1000));
       code = await commandForceSave(server, key, saved.token);
       codes.push(code);

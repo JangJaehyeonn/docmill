@@ -41,6 +41,8 @@ describe("onlyoffice helpers", () => {
       `http://127.0.0.1:5000/onlyoffice/file?path=${encodeURIComponent("dir/매출.xlsx")}`,
     );
     expect(cfg.editorConfig.callbackUrl).toContain("/onlyoffice/callback?path=");
+    // 고정 사용자: 문서 서버가 열 때마다 이름을 묻지 않게 한다.
+    expect(cfg.editorConfig.user).toEqual({ id: "docmill-local", name: "나" });
     expect(() => buildEditorConfig("a.hwp", "k", "http://x")).toThrow();
   });
 

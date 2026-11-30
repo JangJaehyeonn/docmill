@@ -4,7 +4,7 @@ import { ChatPanel } from "./ChatPanel";
 import { ExportDialog } from "./ExportDialog";
 import { SettingsPanel } from "./SettingsPanel";
 import { createLatestGate } from "./similar";
-import { hasOfficePending, officeTrace, waitOfficeSynced } from "./officeSync";
+import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOfficeSynced } from "./officeSync";
 import { HwpEditor } from "./HwpEditor";
 import {
   beginSave,
@@ -321,15 +321,39 @@ export function App() {
     }
   };
 
+  // 같은 Office 문서의 저장은 줄을 세운다: 뒤 저장이 앞 저장의 콜백이 끝나기 전에 "변경 없음"으로 돌아오지 않게 한다.
+  const officeSaveQueue = useRef<Record<string, Promise<unknown>>>({});
+
   const save = async (path: string): Promise<SaveResult> => {
     if (isHwpPath(path)) return (await saveHwp(path)) ? "saved" : "failed";
+    const prev = officeSaveQueue.current[path] ?? Promise.resolve();
+    const run = prev.then(() => saveOffice(path));
+    const tail = run.catch(() => undefined);
+    officeSaveQueue.current[path] = tail;
+    try {
+      return await run;
+    } finally {
+      if (officeSaveQueue.current[path] === tail) delete officeSaveQueue.current[path];
+    }
+  };
+
+  const saveOffice = async (path: string): Promise<SaveResult> => {
     setSaveMessage("저장 중…");
     try {
       // 방금 입력한 내용이 문서 서버에 닿을 때까지 잠깐 기다린다 (닿지 않은 편집은 강제 저장에 빠진다).
       const synced = await waitOfficeSynced(path, 15_000);
       // 서버는 문서 서버가 파일을 다 쓴 뒤에 응답한다. sync·trace는 진단 로그용이다 (#162).
       const diag = `&sync=${synced ? 1 : 0}&trace=${encodeURIComponent(officeTrace(path))}`;
-      const res = await fetch(`/api/save?path=${encodeURIComponent(path)}${diag}`, { method: "POST" });
+      // 지난 저장 뒤 편집이 없었으면 서버가 "변경 없음"을 오래 기다리지 않게 알린다.
+      const editedFlag = `&edited=${officeEdited(path) ? 1 : 0}`;
+      const mark = takeOfficeEdited(path);
+      const res = await fetch(`/api/save?path=${encodeURIComponent(path)}${diag}${editedFlag}`, {
+        method: "POST",
+      }).catch((err: unknown) => {
+        mark.restore();
+        throw err;
+      });
+      if (!res.ok) mark.restore();
       const body = (await res.json()) as { error?: string };
       if (res.ok && !synced) {
         setSaveMessage("저장했지만 최근 편집이 문서 서버에 다 닿지 않아 파일에 빠졌을 수 있어요. 잠시 뒤 다시 저장해 주세요.");

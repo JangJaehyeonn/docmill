@@ -39,6 +39,7 @@ export interface EditorConfig {
     callbackUrl: string;
     lang: string;
     mode: "edit";
+    user: { id: string; name: string };
     customization: { forcesave: boolean };
   };
 }
@@ -82,6 +83,8 @@ export function buildEditorConfig(
       callbackUrl: `${origin}/onlyoffice/callback?${q}`,
       lang: "ko",
       mode: "edit",
+      // 혼자 쓰는 로컬 앱이라 고정 사용자로 연다 (없으면 문서 서버가 열 때마다 이름을 묻는다).
+      user: { id: "docmill-local", name: "나" },
       // 편집기 안의 저장(Ctrl+S)도 강제 저장 콜백으로 원본에 반영한다.
       customization: { forcesave: true },
     },
