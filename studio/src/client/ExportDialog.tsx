@@ -62,7 +62,7 @@ export function ExportDialog({ path, saveBefore, onClose }: Props) {
   };
 
   return (
-    <div role="dialog" aria-label="내보내기" className="alert">
+    <div role="dialog" aria-label="내보내기" className="panel export">
       <h2>내보내기</h2>
       {failures === null ? (
         <>
@@ -92,7 +92,7 @@ export function ExportDialog({ path, saveBefore, onClose }: Props) {
               </label>
             )}
           </fieldset>
-          <button type="button" disabled={kind === null || busy} onClick={() => void run(false)}>
+          <button type="button" className="primary" disabled={kind === null || busy} onClick={() => void run(false)}>
             실행
           </button>
         </>
