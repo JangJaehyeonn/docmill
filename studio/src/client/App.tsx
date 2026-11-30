@@ -150,6 +150,13 @@ export function App() {
     if (!deleting) return;
     setDeleteBusy(true);
     try {
+      if (
+        isHwpPath(deleting.path) &&
+        (await hasUnsavedHwpEdits(deleting.path)) &&
+        !window.confirm("저장하지 않은 편집이 있어요. 삭제하면 이 편집 내용은 사라지고 되돌릴 수 없어요. 그래도 삭제할까요?")
+      ) {
+        return;
+      }
       const moved = await postTrash("/api/trash", deleting.path);
       setTabState((s) => closeTab(s, deleting.path));
       setTrashNotice(moved);
@@ -166,7 +173,8 @@ export function App() {
     if (!trashNotice) return;
     try {
       await postTrash("/api/trash/restore", trashNotice.trash);
-      setTrashNotice(null);
+      const restoredFrom = trashNotice.trash;
+      setTrashNotice((n) => (n && n.trash === restoredFrom ? null : n));
       await refreshOrReport();
     } catch (err) {
       setTrashError(err instanceof Error ? err.message : "되돌리지 못했어요.");

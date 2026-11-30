@@ -67,6 +67,11 @@ export async function countLinkedDocs(root: string, rel: string): Promise<number
   let count = 0;
   for (const prov of await provenanceFiles(root)) {
     const docAbs = prov.slice(0, -PROV_SUFFIX.length);
+    try {
+      if (!(await fs.lstat(docAbs)).isFile()) continue;
+    } catch {
+      continue; // 문서가 없거나 휴지통으로 옮겨졌으면 세지 않는다.
+    }
     let files: string[];
     try {
       files = linkedFiles(await fs.readFile(prov, "utf-8"));

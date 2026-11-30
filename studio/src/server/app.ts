@@ -325,7 +325,8 @@ async function moveToTrash(
   if (!file) return;
   const root = await fs.realpath(opts.workspace);
   const result = await withFileLock(file.rel, async () => {
-    const r = await runTrash(command, file.abs, root);
+    // 링크 여부는 CLI가 원래 경로로 검사하므로, 실제 경로로 바꾸지 않은 요청 경로를 넘긴다.
+    const r = await runTrash(command, String(body.path ?? ""), root);
     if (!r.error) sessionKeys.delete(file.rel);
     return r;
   });

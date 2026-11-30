@@ -53,3 +53,42 @@ def test_refuses_outside_and_links(tmp_path: Path) -> None:
     assert outside.read_text() == "x"
     with pytest.raises(TrashError):
         restore_file("link.txt", str(ws))
+
+
+def test_refuses_dotdot_and_linked_parent(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "a.docx").write_text("x")
+    (ws / "sub" / "b.docx").write_text("y")
+    (ws / "alias").symlink_to(ws / "sub")
+    for bad in ("sub/../a.docx", "alias/b.docx"):
+        with pytest.raises(TrashError):
+            trash_file(bad, str(ws))
+    assert (ws / "a.docx").exists() and (ws / "sub" / "b.docx").exists()
+
+
+def test_no_directory_created_outside_when_trash_is_link(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "sub" / "a.docx").write_text("x")
+    out = tmp_path / "out"
+    out.mkdir()
+    (ws / ".docmill").mkdir()
+    (ws / ".docmill" / "trash").symlink_to(out)
+    with pytest.raises(TrashError):
+        trash_file("sub/a.docx", str(ws))
+    assert list(out.iterdir()) == []
+    assert (ws / "sub" / "a.docx").exists()
+
+
+def test_restore_keeps_original_name_after_collision(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.docx").write_text("one")
+    trash_file("a.docx", str(ws))
+    (ws / "a.docx").write_text("two")
+    second = json.loads(trash_file("a.docx", str(ws)))
+    assert second["trash"].endswith("a (2).docx")
+    back = json.loads(restore_file(second["trash"], str(ws)))
+    assert back["path"] == "a.docx"
+    assert (ws / "a.docx").read_text() == "two"

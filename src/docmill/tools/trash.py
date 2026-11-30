@@ -31,14 +31,24 @@ def _inside(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
+def _no_links(root: Path, candidate: Path) -> None:
+    """작업 폴더 아래 경로의 모든 요소가 링크가 아닌지 확인한다."""
+    cur = root
+    for part in candidate.relative_to(root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise TrashError("링크 파일은 지울 수 없습니다.")
+
+
 def _checked_file(root: Path, path: str) -> Path:
     """작업 폴더 안의 실제 파일(링크 아님)만 돌려준다. 아니면 TrashError."""
     raw = Path(path)
+    if ".." in raw.parts:
+        raise TrashError("작업 폴더 밖의 파일은 지울 수 없습니다.")
     candidate = Path(os.path.abspath(raw if raw.is_absolute() else root / raw))
     if not _inside(root, candidate):
         raise TrashError("작업 폴더 밖의 파일은 지울 수 없습니다.")
-    if candidate.is_symlink():
-        raise TrashError("링크 파일은 지울 수 없습니다.")
+    _no_links(root, candidate)
     if not candidate.exists():
         raise TrashError("그런 파일이 없습니다.")
     if not _inside(root, candidate.resolve()):
@@ -60,13 +70,66 @@ def _free_name(target: Path) -> Path:
         n += 1
 
 
-def _move(root: Path, src: Path, dest: Path) -> None:
-    """dest 의 부모 폴더가 작업 폴더 안(링크 아님)인지 확인하고 만들어 옮긴다."""
-    parent = dest.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    if not _inside(root, parent.resolve()):
+def _safe_parent(root: Path, parent: Path) -> None:
+    """만들기 전에, 이미 있는 가장 가까운 상위 폴더가 작업 폴더 안(링크 아님)인지 확인한다."""
+    existing = parent
+    while not existing.exists() and not existing.is_symlink():
+        existing = existing.parent
+    if not _inside(root, Path(os.path.abspath(existing))):
         raise TrashError("작업 폴더 밖으로는 옮길 수 없습니다.")
-    shutil.move(str(src), str(_free_name(dest)))
+    _no_links(root, Path(os.path.abspath(existing)))
+    if not _inside(root, existing.resolve()):
+        raise TrashError("작업 폴더 밖으로는 옮길 수 없습니다.")
+
+
+def _claim(src: Path, dest: Path) -> bool:
+    """dest 를 덮어쓰지 않고 src 를 옮긴다. 이미 있으면 False."""
+    try:
+        os.link(src, dest)
+    except FileExistsError:
+        return False
+    except OSError:
+        try:
+            with open(src, "rb") as r, open(dest, "xb") as w:
+                shutil.copyfileobj(r, w)
+        except FileExistsError:
+            return False
+        shutil.copystat(src, dest)
+    src.unlink()
+    return True
+
+
+def _move(root: Path, src: Path, dest: Path) -> Path:
+    """dest 의 부모를 안전하게 만들고 덮어쓰지 않게 옮긴다. 실제 목적지를 돌려준다."""
+    _safe_parent(root, dest.parent)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not _inside(root, dest.parent.resolve()):
+        raise TrashError("작업 폴더 밖으로는 옮길 수 없습니다.")
+    target = _free_name(dest)
+    while not _claim(src, target):
+        target = _free_name(dest)
+    return target
+
+
+def _index_path(root: Path) -> Path:
+    return root / ".docmill" / "trash-origins.json"
+
+
+def _read_index(root: Path) -> dict[str, str]:
+    try:
+        data = json.loads(_index_path(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+
+def _write_index(root: Path, index: dict[str, str]) -> None:
+    """휴지통 경로 → 원래 상대 경로 대응을 저장한다 (정렬해 재현 가능)."""
+    path = _index_path(root)
+    if not index:
+        path.unlink(missing_ok=True)
+        return
+    path.write_text(json.dumps(index, ensure_ascii=False, sort_keys=True), encoding="utf-8")
 
 
 def trash_file(path: str, workspace: str) -> str:
@@ -77,8 +140,14 @@ def trash_file(path: str, workspace: str) -> str:
     if _inside(trash_root, src):
         raise TrashError("이미 휴지통에 있는 파일입니다.")
     rel = src.relative_to(root)
-    dest = _free_name(trash_root / rel)
-    _move(root, src, dest)
+    dest = _move(root, src, trash_root / rel)
+    index = _read_index(root)
+    stored = dest.relative_to(root).as_posix()
+    if dest != trash_root / rel:
+        index[stored] = rel.as_posix()
+    else:
+        index.pop(stored, None)
+    _write_index(root, index)
     return json.dumps(
         {"path": rel.as_posix(), "trash": dest.relative_to(root).as_posix()},
         ensure_ascii=False,
@@ -95,11 +164,14 @@ def restore_file(path: str, workspace: str) -> str:
     trash_root = root.joinpath(*TRASH_DIR)
     if not _inside(trash_root, src) or src == trash_root:
         raise TrashError("휴지통 안의 파일이 아닙니다.")
-    rel = src.relative_to(trash_root)
-    dest = _free_name(root / rel)
-    if not _inside(root, Path(os.path.abspath(dest))):
+    stored = src.relative_to(root).as_posix()
+    index = _read_index(root)
+    origin = index.pop(stored, None)
+    rel = Path(origin) if origin else src.relative_to(trash_root)
+    if ".." in rel.parts or rel.is_absolute():
         raise TrashError("작업 폴더 밖으로는 되돌릴 수 없습니다.")
-    _move(root, src, dest)
+    dest = _move(root, src, root / rel)
+    _write_index(root, index)
     return json.dumps(
         {"path": dest.relative_to(root).as_posix(), "trash": src.relative_to(root).as_posix()},
         ensure_ascii=False,
