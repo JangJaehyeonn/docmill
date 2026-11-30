@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -246,10 +245,8 @@ def test_index_write_failure_undoes_restore(
     assert index == {second["trash"]: "a.docx", third["trash"]: "keep.docx"}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="fcntl 잠금 확인")
 def test_waits_for_workspace_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import fcntl
-
+    fcntl = pytest.importorskip("fcntl")
     (tmp_path / "a.docx").write_text("x")
     (tmp_path / ".docmill").mkdir()
     monkeypatch.setattr(trash_mod, "LOCK_TIMEOUT", 0.2)
