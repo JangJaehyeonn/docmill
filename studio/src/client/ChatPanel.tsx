@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   applyEvent,
+  canTranslate,
   decidePreview,
   preflightText,
   type SaveResult,
@@ -10,6 +11,7 @@ import {
   type ChatItem,
   isCompareTool,
   parseComparison,
+  translateMessage,
   type VersionComparison,
 } from "./chat";
 
@@ -153,6 +155,16 @@ export function ChatPanel(props: {
       <div className="suggestions">
         <button type="button" className="ghost" disabled={busy || !props.active} onClick={() => void runPreflightCheck()}>
           보내기 전 점검
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={busy || !canTranslate(props.active)}
+          onClick={() => {
+            if (canTranslate(props.active)) void submit(translateMessage(props.active));
+          }}
+        >
+          번역하기
         </button>
       </div>
       <div className="chat-log" role="log" aria-live="polite">

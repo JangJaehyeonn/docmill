@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEvent,
+  canTranslate,
   formatPreflight,
   isCompareTool,
   parseComparison,
@@ -9,8 +10,33 @@ import {
   PREFLIGHT_UNSAVED_NOTE,
   preflightText,
   splitEvents,
+  translateMessage,
   type ChatItem,
 } from "./chat";
+
+describe("translateMessage", () => {
+  it("파일 경로와 번역본·정리본 요청을 담는다", () => {
+    const m = translateMessage("docs/report.docx");
+    expect(m).toContain("docs/report.docx");
+    expect(m).toContain("번역");
+    expect(m).toContain("apply_translation");
+    expect(m).toContain("make_translation_notes");
+  });
+
+  it("한글 파일은 정리본만 요청한다", () => {
+    const m = translateMessage("공문.hwp");
+    expect(m).toContain("공문.hwp");
+    expect(m).not.toContain("apply_translation");
+    expect(m).toContain("make_translation_notes");
+  });
+
+  it("지원하는 문서 종류만 번역할 수 있다", () => {
+    expect(canTranslate("a.DOCX")).toBe(true);
+    expect(canTranslate("a.hwpx")).toBe(true);
+    expect(canTranslate("a.pdf")).toBe(false);
+    expect(canTranslate(null)).toBe(false);
+  });
+});
 
 describe("formatPreflight", () => {
   it("항목별 상태와 위치 개수를 줄마다 적는다", () => {

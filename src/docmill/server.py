@@ -30,6 +30,7 @@ from docmill.tools.review import review_map
 from docmill.tools.suggest import suggest_actions
 from docmill.tools.tasks import doc_to_task_table
 from docmill.tools.template import apply_template
+from docmill.tools.translate import apply_translation, extract_segments, make_translation_notes
 from docmill.tools.verify import verify_numbers
 
 SERVER_NAME = "docmill"
@@ -126,6 +127,13 @@ def _register_rehearse(server: MCPServer) -> None:
     server.tool()(rehearse_review)
 
 
+def _register_translate(server: MCPServer) -> None:
+    """번역 업무 도구(FR-52): extract_segments·apply_translation·make_translation_notes."""
+    server.tool()(extract_segments)
+    server.tool()(apply_translation)
+    server.tool()(make_translation_notes)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -143,6 +151,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_compare,
     _register_image,
     _register_rehearse,
+    _register_translate,
 )
 
 

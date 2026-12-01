@@ -225,3 +225,27 @@ export async function decidePreview(action: "apply" | "cancel", id: string): Pro
     return false;
   }
 }
+
+const TRANSLATABLE = [".docx", ".pptx", ".xlsx", ".hwp", ".hwpx"];
+
+/** 번역할 수 있는 문서(docx·pptx·xlsx·hwp·hwpx)인지 확장자로 본다 (FR-52). */
+export function canTranslate(path: string | null): path is string {
+  if (!path) return false;
+  const lower = path.toLowerCase();
+  return TRANSLATABLE.some((ext) => lower.endsWith(ext));
+}
+
+/**
+ * [번역하기] 제안이 에이전트에 보낼 문구 (FR-52). 번역은 에이전트가 하고, 문서 작업은 docmill 도구로 한다.
+ * 한글(hwp·hwpx)은 번역본 파일을 만들 수 없어 정리본만 요청한다.
+ */
+export function translateMessage(path: string): string {
+  const hwp = /\.hwpx?$/i.test(path);
+  const steps = hwp
+    ? "make_translation_notes로 원문·번역 대조 정리본(docx)을 만들어 줘"
+    : "apply_translation으로 서식이 그대로인 번역본을 만들고, make_translation_notes로 정리본도 만들어 줘";
+  return (
+    `${path} 문서를 한국어로 번역해 줘. extract_segments로 옮길 글을 뽑아 translate가 true인 조각을 번역한 뒤, ` +
+    `${steps}. 핵심 요약과 용어 정리도 함께 넣어 줘.`
+  );
+}
