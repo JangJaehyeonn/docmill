@@ -245,6 +245,34 @@ def test_index_write_failure_undoes_restore(
     assert index == {second["trash"]: "a.docx", third["trash"]: "keep.docx"}
 
 
+@pytest.mark.parametrize("error", [OSError("denied"), TrashError("copy failed")])
+def test_undo_failure_reports_moved_location(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    (tmp_path / "a.docx").write_text("x")
+    real_claim = trash_mod._claim
+    calls: list[Path] = []
+
+    def claim(src: Path, dest: Path) -> bool:
+        calls.append(dest)
+        if len(calls) > 1:
+            raise error
+        return real_claim(src, dest)
+
+    def broken_write(root: Path, index: dict[str, str]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(trash_mod, "_claim", claim)
+    monkeypatch.setattr(trash_mod, "_write_index", broken_write)
+    with pytest.raises(TrashError) as info:
+        trash_file("a.docx", str(tmp_path))
+    assert ".docmill/trash/a.docx" in str(info.value)
+    assert info.value.__cause__ is error
+    assert isinstance(error.__context__, OSError)
+    assert str(error.__context__) == "disk full"
+    assert (tmp_path / ".docmill" / "trash" / "a.docx").read_text() == "x"
+
+
 def test_waits_for_workspace_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fcntl = pytest.importorskip("fcntl")
     (tmp_path / "a.docx").write_text("x")

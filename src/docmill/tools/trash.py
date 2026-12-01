@@ -261,10 +261,16 @@ def _save_or_undo(root: Path, index: dict[str, str], moved: Path, origin: Path) 
     try:
         _write_index(root, index)
     except OSError as exc:
-        if _claim(moved, origin):
-            raise TrashError("휴지통 기록을 저장하지 못해 파일을 원래 자리에 두었습니다.") from exc
         where = moved.relative_to(root).as_posix()
-        raise TrashError(f"휴지통 기록을 저장하지 못했습니다. 파일은 {where}에 있습니다.") from exc
+        stuck = f"휴지통 기록을 저장하지 못했습니다. 파일은 {where}에 있습니다."
+        try:
+            undone = _claim(moved, origin)
+        except (OSError, TrashError) as undo_exc:
+            # undo_exc.__context__ keeps the original index write error.
+            raise TrashError(stuck) from undo_exc
+        if undone:
+            raise TrashError("휴지통 기록을 저장하지 못해 파일을 원래 자리에 두었습니다.") from exc
+        raise TrashError(stuck) from exc
 
 
 def trash_file(path: str, workspace: str) -> str:
