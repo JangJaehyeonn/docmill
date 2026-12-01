@@ -31,9 +31,10 @@ def _required_tools() -> set[str]:
     """요구사항이 정한 업무 도구 이름 (처음 6개 + issues.toml에서 "도구 `이름`"으로 적은 것)."""
     text = REQUIREMENTS.read_text(encoding="utf-8")
     names: set[str] = set()
-    # 예: 도구 `preflight`, 도구 `mask_text`/`unmask_text`, 도구 `a`·`b`
-    for group in re.findall(r"도구\s*((?:`[a-z][a-z0-9_]*`\s*[/·,]?\s*)+)", text):
-        names.update(re.findall(r"`([a-z][a-z0-9_]*)`", group))
+    # 예: 도구 `preflight`, 도구 `mask_text`/`unmask_text`, 도구 `a`·`b`, 도구 `a(x, y=None)`
+    tool = r"`[a-z][a-z0-9_]*(?:\([^`]*\))?`"
+    for group in re.findall(rf"도구\s*((?:{tool}\s*[/·,]?\s*)+)", text):
+        names.update(re.findall(r"`([a-z][a-z0-9_]*)(?:\([^`]*\))?`", group))
     return BUSINESS_TOOLS | names
 
 
