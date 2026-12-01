@@ -404,3 +404,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
   .sidebar { width: 220px; }
   .brand { width: auto; }
 }
+
+.file-row { display: flex; align-items: center; gap: 2px; }
+.file-row .file { flex: 1; min-width: 0; }
+.file-delete { padding: 2px 8px; }

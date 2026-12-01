@@ -89,6 +89,10 @@ export function App() {
   const [sentenceRefs, setSentenceRefs] = useState<SentenceRef[]>([]);
   const [highlight, setHighlight] = useState<SourceHighlight | null>(null);
   const [sentenceMessage, setSentenceMessage] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<{ path: string; linked: number } | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [trashNotice, setTrashNotice] = useState<{ path: string; trash: string } | null>(null);
+  const [trashError, setTrashError] = useState<string | null>(null);
   const dragged = useRef<DraggedRange | null>(null);
   const droppingRef = useRef(false);
   const refreshingRef = useRef(false);
@@ -119,6 +123,63 @@ export function App() {
       return false;
     }
   }, [refresh]);
+
+  const askDelete = useCallback(async (path: string) => {
+    setTrashError(null);
+    let linked = 0;
+    try {
+      linked = (await getJson<{ linked: number }>(`/api/trash-info?path=${encodeURIComponent(path)}`)).linked;
+    } catch {
+      // 연결 수를 모르면 0으로 두고 확인 창은 연다.
+    }
+    setDeleting({ path, linked });
+  }, []);
+
+  const postTrash = useCallback(async (url: string, path: string) => {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    });
+    const body = (await res.json()) as { path?: string; trash?: string; error?: string };
+    if (!res.ok || !body.path || !body.trash) throw new Error(body.error ?? "처리하지 못했어요.");
+    return { path: body.path, trash: body.trash };
+  }, []);
+
+  const confirmDelete = useCallback(async () => {
+    if (!deleting) return;
+    setDeleteBusy(true);
+    try {
+      if (
+        isHwpPath(deleting.path) &&
+        (await hasUnsavedHwpEdits(deleting.path)) &&
+        !window.confirm("저장하지 않은 편집이 있어요. 삭제하면 이 편집 내용은 사라지고 되돌릴 수 없어요. 그래도 삭제할까요?")
+      ) {
+        return;
+      }
+      const moved = await postTrash("/api/trash", deleting.path);
+      setTabState((s) => closeTab(s, deleting.path));
+      setTrashNotice(moved);
+      await refreshOrReport();
+    } catch (err) {
+      setTrashError(err instanceof Error ? err.message : "파일을 삭제하지 못했어요.");
+    } finally {
+      setDeleting(null);
+      setDeleteBusy(false);
+    }
+  }, [deleting, postTrash, refreshOrReport]);
+
+  const undoDelete = useCallback(async () => {
+    if (!trashNotice) return;
+    try {
+      await postTrash("/api/trash/restore", trashNotice.trash);
+      const restoredFrom = trashNotice.trash;
+      setTrashNotice((n) => (n && n.trash === restoredFrom ? null : n));
+      await refreshOrReport();
+    } catch (err) {
+      setTrashError(err instanceof Error ? err.message : "되돌리지 못했어요.");
+    }
+  }, [trashNotice, postTrash, refreshOrReport]);
 
   const openPath = useCallback(
     async (path: string) => {
@@ -553,6 +614,40 @@ export function App() {
         </section>
       )}
 
+      {trashNotice && (
+        <section role="status" aria-label="삭제 알림" className="alert">
+          <p>{trashNotice.path} 파일을 휴지통으로 옮겼어요.</p>
+          <button type="button" onClick={() => void undoDelete()}>
+            되돌리기
+          </button>
+          <button type="button" onClick={() => setTrashNotice(null)}>
+            닫기
+          </button>
+        </section>
+      )}
+
+      {trashError && (
+        <section role="alert" aria-label="삭제 오류" className="alert">
+          <p>{trashError}</p>
+          <button type="button" onClick={() => setTrashError(null)}>
+            닫기
+          </button>
+        </section>
+      )}
+
+      {deleting && (
+        <div role="dialog" aria-label="파일 삭제" className="panel">
+          <p>{deleting.path} 파일을 삭제할까요? 휴지통으로 옮기며 되돌릴 수 있어요.</p>
+          {deleting.linked > 0 && <p>연결된 문서 {deleting.linked}개</p>}
+          <button type="button" className="primary" disabled={deleteBusy} onClick={() => void confirmDelete()}>
+            삭제
+          </button>
+          <button type="button" disabled={deleteBusy} onClick={() => setDeleting(null)}>
+            취소
+          </button>
+        </div>
+      )}
+
       {linkResult && (
         <section role="status" aria-label="새 숫자로 고친 결과" className="alert">
           <p>
@@ -655,7 +750,7 @@ export function App() {
           <h2 className="side-title">작업 폴더 파일</h2>
           <ul aria-label="문서 파일 목록" className="file-list">
             {files.map((f) => (
-              <li key={f}>
+              <li key={f} className="file-row">
                 <button
                   className={tabState.active === f ? "file current" : "file"}
                   data-ext={extOf(f)}
@@ -664,6 +759,14 @@ export function App() {
                 >
                   <FileIcon />
                   <span className="file-name">{f}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ghost file-delete"
+                  aria-label={`삭제: ${f}`}
+                  onClick={() => void askDelete(f)}
+                >
+                  ×
                 </button>
               </li>
             ))}

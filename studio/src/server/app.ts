@@ -29,6 +29,7 @@ import {
 } from "./preview.js";
 import { hasInsertJournal, isCellRange, runInsert, runRecover } from "./dropin.js";
 import { linkStatus, runRefresh, sourcesInside } from "./links.js";
+import { countLinkedDocs, runTrash } from "./trash.js";
 import { maskInput, registeredNames, unmaskFile, unmaskText, type MaskTable } from "./mask.js";
 import { addRecent, listRecent } from "./recent.js";
 import { convertToPdf, failedChecks, failureLine, parseKind, pdfTargetOf, runExportDoc, writePdf } from "./export.js";
@@ -252,6 +253,16 @@ async function handleApi(
     const root = await fs.realpath(opts.workspace);
     return sendJson(res, 200, { sentences: await sentenceRefs(root, file.abs) });
   }
+  if (req.method === "GET" && pathname === "/api/trash-info") {
+    const file = await resolveQuery(opts, res, query);
+    if (!file) return;
+    const root = await fs.realpath(opts.workspace);
+    return sendJson(res, 200, { linked: await countLinkedDocs(root, file.rel) });
+  }
+  if (req.method === "POST" && pathname === "/api/trash") return moveToTrash(opts, req, res, "trash");
+  if (req.method === "POST" && pathname === "/api/trash/restore") {
+    return moveToTrash(opts, req, res, "restore");
+  }
   if (req.method === "POST" && pathname === "/api/links/refresh") return refreshLinks(opts, req, res);
   if (req.method === "POST" && pathname === "/api/export") return exportDocument(opts, req, res);
   if (req.method === "POST" && pathname === "/api/insert-range") return insertRange(opts, req, res);
@@ -297,6 +308,29 @@ async function decide(
     console.error("미리보기 처리 실패:", err);
     sendJson(res, 500, { error: "미리보기를 처리하지 못했어요." });
   }
+}
+
+/** 파일을 작업 폴더 휴지통으로 옮기거나 되돌린다 (docmill CLI trash·restore, AI 없음). */
+async function moveToTrash(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  command: "trash" | "restore",
+): Promise<void> {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+  }
+  const body = (await readBody(req)) as { path?: unknown };
+  const file = await resolveQuery(opts, res, new URLSearchParams({ path: String(body.path ?? "") }));
+  if (!file) return;
+  const root = await fs.realpath(opts.workspace);
+  const result = await withFileLock(file.rel, async () => {
+    // 링크 여부는 CLI가 원래 경로로 검사하므로, 실제 경로로 바꾸지 않은 요청 경로를 넘긴다.
+    const r = await runTrash(command, String(body.path ?? ""), root);
+    if (!r.error) sessionKeys.delete(file.rel);
+    return r;
+  });
+  sendJson(res, result.error ? 400 : 200, result);
 }
 
 /** 연결된 원본의 최신 값으로 문서 숫자를 고친다 (docmill 도구 refresh_links, AI 없음). */
