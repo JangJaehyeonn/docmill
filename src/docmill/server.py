@@ -17,6 +17,7 @@ from docmill.recipes import SessionRecorder, make_save_recipe, recording
 from docmill.runlog import logged, new_run_id
 from docmill.runner import run_recipe
 from docmill.tools.compare import compare_versions
+from docmill.tools.consolidate import consolidate_workbooks
 from docmill.tools.contradictions import find_contradictions
 from docmill.tools.guard import guarded_edit
 from docmill.tools.image import insert_image
@@ -134,6 +135,11 @@ def _register_translate(server: MCPServer) -> None:
     server.tool()(make_translation_notes)
 
 
+def _register_consolidate(server: MCPServer) -> None:
+    """`consolidate_workbooks` 업무 도구(FR-53)를 등록한다."""
+    server.tool()(consolidate_workbooks)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -152,6 +158,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_image,
     _register_rehearse,
     _register_translate,
+    _register_consolidate,
 )
 
 
