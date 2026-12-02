@@ -161,7 +161,13 @@ export function ChatPanel(props: {
           className="ghost"
           disabled={busy || !canTranslate(props.active)}
           onClick={() => {
-            if (canTranslate(props.active)) void submit(translateMessage(props.active));
+            const path = props.active;
+            if (!path || !canTranslate(path)) return;
+            // 저장하지 않은 편집도 번역되도록 먼저 저장하고, 저장에 실패하면 요청을 보내지 않는다.
+            void props.onSave(path).then((saved) => {
+              if (saved === "failed") setError("저장하지 못해 번역을 시작하지 않았어요. 다시 시도해 주세요.");
+              else void submit(translateMessage(path));
+            });
           }}
         >
           번역하기

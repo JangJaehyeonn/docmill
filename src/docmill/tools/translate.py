@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import tempfile
 import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -53,7 +54,8 @@ _URL = re.compile(r"(?:https?://|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.I)
 _HANGUL = re.compile(r"[ㄱ-ㆎ가-힣]")
 _LATIN = re.compile(r"[A-Za-z]")
 _QNAME = re.compile(r"<([\w.-]+:)?\w+")
-_SHAPE_ID = re.compile(r"<(?:[\w.-]+:)?cNvPr\b[^>]*?\bid=\"(\d+)\"")
+_SHAPE_ID = re.compile(r"""<(?:[\w.-]+:)?cNvPr\b[^>]*?\bid\s*=\s*(?:"(\d+)"|'(\d+)')""")
+_BREAK_KIND = re.compile(r"""\btype\s*=\s*["'](?:page|column)["']""")
 # Text inside drawings/text boxes belongs to nested paragraphs; keep it out of the outer paragraph.
 _DOCX_SKIP = frozenset({"drawing", "pict", "AlternateContent", "object", "txbxContent"})
 
@@ -100,9 +102,10 @@ def needs_translation(text: str) -> bool:
     한국어가 있으면 이미 옮긴 글로 보고, URL·메일 주소를 뺀 나머지에 로마자가 없으면
     (숫자·날짜·기호뿐) 옮기지 않는다.
     """
-    if not text.strip() or _HANGUL.search(text):
+    body = _URL.sub(" ", text)
+    if not text.strip() or _HANGUL.search(body):
         return False
-    return bool(_LATIN.search(_URL.sub(" ", text)))
+    return bool(_LATIN.search(body))
 
 
 # ---------------------------------------------------------------------------
@@ -183,9 +186,18 @@ def _unit_text(fragment: str, unit: Span) -> str:
     return "".join(_inner(piece[s.start : s.end]) for s in _t_spans(piece))
 
 
+def _units(fragment: str, flavor: Flavor) -> list[Span]:
+    """글자 단위 요소. 강제 페이지·단 나누기는 구조 경계라 뺀다."""
+    return [
+        u
+        for u in element_spans(fragment, flavor.unit)
+        if not (u.name == "br" and _BREAK_KIND.search(fragment[u.start : u.end]))
+    ]
+
+
 def fragment_text(fragment: str, flavor: Flavor) -> str:
     """문단(또는 공유 문자열) 조각의 글자."""
-    return "".join(_unit_text(fragment, u) for u in element_spans(fragment, flavor.unit))
+    return "".join(_unit_text(fragment, u) for u in _units(fragment, flavor))
 
 
 def _new_t(old_t: str, text: str, flavor: Flavor) -> str:
@@ -201,7 +213,7 @@ def replace_text(fragment: str, text: str, flavor: Flavor) -> str:
     첫 글자 요소(그 런의 서식·문단 속성은 그대로)에 번역문을 모두 넣고, 나머지 글자 요소는 지운다.
     글자 요소가 없으면 조각을 그대로 돌려준다.
     """
-    units = element_spans(fragment, flavor.unit)
+    units = _units(fragment, flavor)
     first = next((u for u in units if u.name == "t" or _t_spans(fragment[u.start : u.end])), None)
     if first is None:
         return fragment
@@ -260,9 +272,10 @@ def _docx_segments(parts: dict[str, bytes]) -> list[Segment]:
 def _shape_spans(text: str) -> list[tuple[Span, int]]:
     containers = element_spans(text, lambda n, path: n in ("sp", "graphicFrame", "cxnSp"))
     out: list[tuple[Span, int]] = []
-    for span in containers:
+    for index, span in enumerate(containers):
         found = _SHAPE_ID.search(text, span.start, span.end)
-        out.append((span, int(found.group(1)) if found else 0))
+        # no readable id: a distinct negative key keeps boxes apart (location shows 0)
+        out.append((span, int(found.group(1) or found.group(2)) if found else -(index + 1)))
     return out
 
 
@@ -278,7 +291,7 @@ def _pptx_segments(parts: dict[str, bytes]) -> list[Segment]:
             if not content.strip():
                 continue
             shape = next((sid for s, sid in shapes if s.start <= span.start < s.end), 0)
-            location = {"slide": slide_no, "shape": shape, "paragraph": para_no}
+            location = {"slide": slide_no, "shape": max(shape, 0), "paragraph": para_no}
             segments.append(
                 Segment(
                     id=f"s{slide_no}-p{para_no}",
@@ -346,6 +359,9 @@ def _xlsx_segments(parts: dict[str, bytes]) -> list[Segment]:
                 span=span,
             )
         )
+    rank = {number: order for order, number in enumerate(cells)}
+    # document order = first cell that uses the string; unused strings keep table order after them
+    segments.sort(key=lambda s: rank.get(int(s.id[1:]) - 1, len(rank)))
     return segments
 
 
@@ -447,12 +463,29 @@ def output_path(source: Path, suffix: str) -> Path:
 
 def _publish(data: bytes, final: Path) -> None:
     """임시 파일에 쓴 뒤 원자적으로 교체한다. 실패하면 임시 파일을 지운다."""
-    partial = final.with_name(f".{final.name}.part")
+    handle, name = tempfile.mkstemp(prefix=f".{final.name}.", suffix=".part", dir=final.parent)
+    partial = Path(name)
     try:
-        partial.write_bytes(data)
+        with os.fdopen(handle, "wb") as out:
+            out.write(data)
         os.replace(partial, final)
     except BaseException:
         partial.unlink(missing_ok=True)
+        raise
+
+
+def _publish_pair(data: bytes, final: Path, provenance: bytes) -> None:
+    """정리본과 출처 파일을 한 쌍으로 게시한다. 정리본 게시가 실패하면 기존 출처를 되돌린다."""
+    side = provenance_path(final)
+    old = side.read_bytes() if side.is_file() else None
+    _publish(provenance, side)
+    try:
+        _publish(data, final)
+    except BaseException:
+        if old is None:
+            side.unlink(missing_ok=True)
+        else:
+            _publish(old, side)
         raise
 
 
@@ -490,7 +523,7 @@ def overflow_warnings(segments: list[Segment], texts: dict[str, str]) -> list[di
             continue
         warnings.append(
             {
-                "location": {"slide": slide, "shape": shape},
+                "location": {"slide": slide, "shape": max(shape, 0)},
                 "message": (
                     f"슬라이드 {slide}의 텍스트 상자 글이 원문({before}자)보다 "
                     f"{OVERFLOW_RATIO}배 넘게 길어져({after}자) 상자를 넘칠 수 있다"
@@ -794,8 +827,7 @@ def make_translation_notes(
         final = output_path(path, ".ko.notes.docx")
         sentences = notes_sentences(path, segments, matched.texts)
         data = notes_docx(notes)
-        _publish(dump([], sentences), provenance_path(final))
-        _publish(data, final)  # publish the document last, after its provenance
+        _publish_pair(data, final, dump([], sentences))
         return {
             "output": str(final),
             "provenance": str(provenance_path(final)),

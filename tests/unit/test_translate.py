@@ -158,8 +158,9 @@ def test_extract_and_apply_docx(tmp_path: Path) -> None:
     result = Path(out["output"])
     assert result == tmp_path / "a.ko.docx"
     assert _texts(result) == ["좋은 아침입니다.", "", "Cell text here", "2024-01-01"]
+    first_bytes = result.read_bytes()
     again = _json(apply_translation(str(doc), {"p1": "좋은 아침입니다.", "zzz": "?", "p4": " "}))
-    assert Path(again["output"]).read_bytes() == result.read_bytes()
+    assert Path(again["output"]).read_bytes() == first_bytes
 
 
 def test_apply_pptx_warns_only_for_long_boxes(tmp_path: Path) -> None:
@@ -181,15 +182,15 @@ def test_xlsx_segments_locate_first_cell_and_apply(tmp_path: Path) -> None:
     segs = _json(extract_segments(str(book)))["segments"]
     assert segs == [
         {
-            "id": "x1",
-            "text": "Revenue total",
-            "location": {"sheet": "Data", "cell": "B1"},
-            "translate": True,
-        },
-        {
             "id": "x2",
             "text": "Net income",
             "location": {"sheet": "Data", "cell": "A1"},
+            "translate": True,
+        },
+        {
+            "id": "x1",
+            "text": "Revenue total",
+            "location": {"sheet": "Data", "cell": "B1"},
             "translate": True,
         },
     ]
