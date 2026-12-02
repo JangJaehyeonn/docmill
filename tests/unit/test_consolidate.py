@@ -30,3 +30,16 @@ def test_merge_duplicates_invalid_missing(tmp_path: Path) -> None:
 def test_error_is_reported(tmp_path: Path) -> None:
     res = json.loads(consolidate_workbooks(str(tmp_path / "none"), str(tmp_path / "o.xlsx")))
     assert res["step"] == "sources"
+
+
+def test_inputs_untouched_and_original_names_kept(tmp_path: Path) -> None:
+    (tmp_path / "x").mkdir()
+    (tmp_path / "y").mkdir()
+    a = make_xlsx(tmp_path / "x" / "dept.xlsx", [HEAD, ["영업", "11월", 10]])
+    b = make_xlsx(tmp_path / "y" / "dept.xlsx", [HEAD, ["기획", "11월", "1O"]])
+    before = [a.read_bytes(), b.read_bytes()]
+    out = tmp_path / "m.xlsx"
+    res = json.loads(consolidate_workbooks([str(a), str(b)], str(out)))
+    assert [a.read_bytes(), b.read_bytes()] == before
+    assert [row[-1] for row in read_xlsx(out)[1:]] == ["dept.xlsx", "dept.xlsx"]
+    assert res["invalid"][0]["file"] == "dept.xlsx"

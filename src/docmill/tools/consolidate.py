@@ -264,17 +264,28 @@ def _add_row(state: _State, name: str, cells: dict[str, Cell | None]) -> None:
     state.first_key_values.add(_display(cells.get(first), first in state.numeric))
 
 
+def _stage_input(work: Path, index: int, path: Path) -> Path:
+    """입력 파일을 작업 폴더 안 순번 하위 폴더로 복사한다 (원본 이름 유지)."""
+    target = work / "in" / str(index) / path.name
+    target.parent.mkdir(parents=True)
+    shutil.copyfile(path, target)
+    return target
+
+
 def _publish(
-    out_path: Path, rows: list[list[str | float | None]], numbers: list[dict[str, Any]]
+    work: Path,
+    out_path: Path,
+    rows: list[list[str | float | None]],
+    numbers: list[dict[str, Any]],
 ) -> None:
-    """산출물을 작업별 임시 폴더에서 만든 뒤 지정한 출력 경로로 옮긴다."""
+    """산출물을 작업 폴더에서 만든 뒤 지정한 출력 경로로 옮긴다."""
+    staged = work / "out" / out_path.name
+    staged.parent.mkdir(parents=True)
+    _write_xlsx(staged, rows)
+    provenance_path(staged).write_bytes(dump(numbers))
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="docmill-consolidate-") as tmp:
-        staged = Path(tmp) / out_path.name
-        _write_xlsx(staged, rows)
-        provenance_path(staged).write_bytes(dump(numbers))
-        shutil.copyfile(staged, out_path)
-        shutil.copyfile(provenance_path(staged), provenance_path(out_path))
+    shutil.copyfile(staged, out_path)
+    shutil.copyfile(provenance_path(staged), provenance_path(out_path))
 
 
 def consolidate(
@@ -289,23 +300,25 @@ def consolidate(
     files = resolve_sources(sources, out_path)
     mapping = column_map or {}
     state = _State([], set(), list(key or []), [], [], {"mismatched": [], "invalid": []}, {}, set())
-    for index, path in enumerate(files):
-        grid = read_first_sheet(path)
-        headers = _headers(grid)
-        if index == 0:
-            state.standard = list(dict.fromkeys(headers.values()))
-            if not state.standard:
-                raise ConsolidateError("read", f"머리글(1행)이 없다: {path.name}")
-            state.numeric = _numeric_columns(grid, headers)
-            for k in state.key:
-                if k not in state.standard:
-                    raise ConsolidateError("key", f"key 열이 표준 열에 없다: {k}")
-        columns = _map_columns(state, path.name, headers, mapping)
-        for r in sorted(r for r in grid if r > 1):
-            cells = {n: grid[r].get(c) for n, c in columns.items()}
-            if any(cells.values()):
-                _add_row(state, path.name, cells)
-    _publish(out_path, [[*state.standard, SOURCE_COLUMN], *state.body], state.numbers)
+    with tempfile.TemporaryDirectory(prefix="docmill-consolidate-") as tmp:
+        work = Path(tmp)
+        for index, path in enumerate(files):
+            grid = read_first_sheet(_stage_input(work, index, path))
+            headers = _headers(grid)
+            if index == 0:
+                state.standard = list(dict.fromkeys(headers.values()))
+                if not state.standard:
+                    raise ConsolidateError("read", f"머리글(1행)이 없다: {path.name}")
+                state.numeric = _numeric_columns(grid, headers)
+                for k in state.key:
+                    if k not in state.standard:
+                        raise ConsolidateError("key", f"key 열이 표준 열에 없다: {k}")
+            columns = _map_columns(state, path.name, headers, mapping)
+            for r in sorted(r for r in grid if r > 1):
+                cells = {n: grid[r].get(c) for n, c in columns.items()}
+                if any(cells.values()):
+                    _add_row(state, path.name, cells)
+        _publish(work, out_path, [[*state.standard, SOURCE_COLUMN], *state.body], state.numbers)
     return {
         "output": str(out_path),
         "rows": len(state.body),
