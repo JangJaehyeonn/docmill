@@ -11,7 +11,10 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+import shutil
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,19 +49,21 @@ class Cell:
     number: float | None
 
 
+def _finite(raw: str) -> float | None:
+    try:
+        value = float(raw)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _to_number(raw: str, kind: str | None) -> float | None:
     if raw.strip() == "":
         return None
     if kind in (None, "n"):
-        try:
-            return float(raw)
-        except ValueError:
-            return None
+        return _finite(raw)
     if kind in ("s", "str", "inlineStr"):
-        try:
-            return float(raw.strip().replace(",", ""))
-        except ValueError:
-            return None
+        return _finite(raw.strip().replace(",", ""))
     return None
 
 
@@ -119,11 +124,11 @@ def _headers(grid: dict[int, dict[int, Cell]]) -> dict[int, str]:
 
 
 def _numeric_columns(grid: dict[int, dict[int, Cell]], headers: dict[int, str]) -> set[str]:
-    """첫 파일에서 값이 있는 칸이 모두 숫자인 열 이름."""
+    """첫 파일에서 값이 있는 칸의 과반이 숫자인 열 이름 (일부 오입력이 있어도 숫자 열로 본다)."""
     found: set[str] = set()
     for col, name in headers.items():
         cells = [row[col] for r, row in grid.items() if r > 1 and col in row]
-        if cells and all(c.number is not None for c in cells):
+        if cells and sum(c.number is not None for c in cells) * 2 > len(cells):
             found.add(name)
     return found
 
@@ -132,10 +137,13 @@ def _fmt(value: float) -> str:
     return str(int(value)) if value == int(value) else repr(value)
 
 
-def _display(cell: Cell | None) -> str:
+def _display(cell: Cell | None, numeric: bool = True) -> str:
+    """키 비교용 표기. 숫자 열만 숫자로 정규화하고 텍스트 열은 원문을 유지한다."""
     if cell is None:
         return ""
-    return _fmt(cell.number) if cell.number is not None else cell.text.strip()
+    if numeric and cell.number is not None:
+        return _fmt(cell.number)
+    return cell.text.strip()
 
 
 def _sheet_xml(rows: list[list[str | float | None]]) -> str:
@@ -250,11 +258,23 @@ def _add_row(state: _State, name: str, cells: dict[str, Cell | None]) -> None:
     line.append(name)
     state.body.append(line)
     if state.key:
-        values = tuple(_display(cells.get(k)) for k in state.key)
-        if any(values):
-            state.keyed.setdefault(values, []).append(name)
+        values = tuple(_display(cells.get(k), k in state.numeric) for k in state.key)
+        state.keyed.setdefault(values, []).append(name)
     first = (state.key or state.standard)[0]
-    state.first_key_values.add(_display(cells.get(first)))
+    state.first_key_values.add(_display(cells.get(first), first in state.numeric))
+
+
+def _publish(
+    out_path: Path, rows: list[list[str | float | None]], numbers: list[dict[str, Any]]
+) -> None:
+    """산출물을 작업별 임시 폴더에서 만든 뒤 지정한 출력 경로로 옮긴다."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="docmill-consolidate-") as tmp:
+        staged = Path(tmp) / out_path.name
+        _write_xlsx(staged, rows)
+        provenance_path(staged).write_bytes(dump(numbers))
+        shutil.copyfile(staged, out_path)
+        shutil.copyfile(provenance_path(staged), provenance_path(out_path))
 
 
 def consolidate(
@@ -285,9 +305,7 @@ def consolidate(
             cells = {n: grid[r].get(c) for n, c in columns.items()}
             if any(cells.values()):
                 _add_row(state, path.name, cells)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_xlsx(out_path, [[*state.standard, SOURCE_COLUMN], *state.body])
-    provenance_path(out_path).write_bytes(dump(state.numbers))
+    _publish(out_path, [[*state.standard, SOURCE_COLUMN], *state.body], state.numbers)
     return {
         "output": str(out_path),
         "rows": len(state.body),
