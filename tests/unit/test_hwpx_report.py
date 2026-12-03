@@ -7,7 +7,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from docmill.tools.hwpx_report import make_hwpx_report
+from docmill.tools.hwpx_report import _total_text, make_hwpx_report
 from tests.acceptance.phase11._support import hwpx_paragraph_texts, hwpx_tables, make_xlsx
 
 ROWS = [["부서", "매출"], ["가", 1000], ["나", 2500.5], ["가", 500]]
@@ -181,3 +181,13 @@ def test_float_residue_is_rounded_to_source_places(tmp_path: Path) -> None:
     numbers = json.loads(out.with_name("r.hwpx.provenance.json").read_text("utf-8"))["numbers"]
     assert numbers[0]["value"] == 0.3
     assert numbers[0]["source"]["digits"] == 1
+
+
+def test_total_text_has_no_negative_zero() -> None:
+    assert _total_text(0.3 + -0.1 + -0.2, 1) == "0"
+    assert _total_text(-0.0, 0) == "0"
+    assert _total_text(-0.4, 1) == "-0.4"
+
+
+def test_total_text_huge_total_with_many_places() -> None:
+    assert _total_text(1234567.5, 25) == "1,234,567.5000000000000000000000000"

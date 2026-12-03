@@ -13,7 +13,7 @@ import re
 import tempfile
 import threading
 import zipfile
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -169,12 +169,16 @@ def _paragraph(text: str, style: _Style, pid: int) -> ET.Element:
 def _total_text(total: float, places: int) -> str:
     """합계를 문서에 쓸 글자로. 원본 값의 최대 소수 자릿수(places)에 맞춰 반올림한다."""
     if total == int(total):
-        return f"{total:,.0f}"
+        return f"{abs(total) if total == 0 else total:,.0f}"
     # float sums can carry binary residue (0.1 + 0.2); round to the source precision.
     # Decimal "f" avoids exponent form for tiny totals.
-    rounded = Decimal(repr(total)).quantize(Decimal(1).scaleb(-places))
+    exact = Decimal(repr(total))
+    with localcontext() as ctx:
+        # quantize needs integer digits + places of precision; keep the default 28 as a floor.
+        ctx.prec = max(ctx.prec, max(exact.adjusted() + 1, 1) + places)
+        rounded = exact.quantize(Decimal(1).scaleb(-places))
     if rounded == rounded.to_integral_value():
-        return f"{rounded:,.0f}"
+        return "0" if rounded == 0 else f"{rounded:,.0f}"
     return format(rounded, ",f")
 
 
