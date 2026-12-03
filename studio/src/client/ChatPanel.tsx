@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import {
   applyEvent,
+  canTranslate,
   decidePreview,
   preflightText,
+  runExclusive,
+  saveThenTranslate,
   type SaveResult,
   sendChat,
   setPreviewStatus,
@@ -10,6 +13,7 @@ import {
   type ChatItem,
   isCompareTool,
   parseComparison,
+  TRANSLATE_SAVE_FAILED,
   type VersionComparison,
 } from "./chat";
 
@@ -102,10 +106,12 @@ export function ChatPanel(props: {
     if (action === "apply") pathsRef.current([path]);
   };
 
-  const submit = async (override?: string): Promise<void> => {
-    const message = (override ?? text).trim();
-    if (!message || busy) return;
-    if (override === undefined) setText("");
+  // 채팅 요청(보내기·제안·번역하기·점검)이 겹치지 않게 동기적으로 잡는 실행 가드.
+  // busy state는 렌더가 끝나야 바뀌어 이미 만들어진 핸들러가 옛 값을 보므로 가드로 대신하지 않는다.
+  const running = useRef(false);
+
+  // 가드를 잡은 호출자만 부른다.
+  const runChat = async (message: string): Promise<void> => {
     setError(null);
     setBusy(true);
     setItems((s) => [...s, { kind: "user", id: ++counter.current, text: message }]);
@@ -115,21 +121,43 @@ export function ChatPanel(props: {
       const id = ++counter.current;
       setItems((s) => applyEvent(s, e, id));
     };
-    await sendChat({ message, tabs: props.tabs, active: props.active }, onEvent);
-    setBusy(false);
+    try {
+      await sendChat({ message, tabs: props.tabs, active: props.active }, onEvent);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const submit = async (override?: string): Promise<void> => {
+    const message = (override ?? text).trim();
+    if (!message || running.current) return;
+    if (override === undefined) setText("");
+    await runExclusive(running, () => runChat(message));
+  };
+
+  // 저장하지 않은 편집도 번역되도록 먼저 저장하고, 저장에 실패하면 요청을 보내지 않는다.
+  const translate = (): void => {
+    const path = props.active;
+    if (!canTranslate(path)) return;
+    void saveThenTranslate(running, path, props.onSave, runChat, () => setError(TRANSLATE_SAVE_FAILED));
   };
 
   // 에이전트 없이 preflight 도구를 바로 불러 항목별 결과를 채팅에 보여준다.
   const runPreflightCheck = async (): Promise<void> => {
     const path = props.active;
-    if (!path || busy) return;
-    setError(null);
-    setBusy(true);
-    setItems((s) => [...s, { kind: "user", id: ++counter.current, text: "보내기 전 점검" }]);
-    // 저장하지 않은 편집도 점검되도록 먼저 저장하고, 저장이 끝난 파일로 점검한다.
-    const text = await preflightText(path, props.onSave);
-    setItems((s) => [...s, { kind: "assistant", id: ++counter.current, text }]);
-    setBusy(false);
+    if (!path) return;
+    await runExclusive(running, async () => {
+      setError(null);
+      setBusy(true);
+      setItems((s) => [...s, { kind: "user", id: ++counter.current, text: "보내기 전 점검" }]);
+      try {
+        // 저장하지 않은 편집도 점검되도록 먼저 저장하고, 저장이 끝난 파일로 점검한다.
+        const text = await preflightText(path, props.onSave);
+        setItems((s) => [...s, { kind: "assistant", id: ++counter.current, text }]);
+      } finally {
+        setBusy(false);
+      }
+    });
   };
 
   return (
@@ -153,6 +181,14 @@ export function ChatPanel(props: {
       <div className="suggestions">
         <button type="button" className="ghost" disabled={busy || !props.active} onClick={() => void runPreflightCheck()}>
           보내기 전 점검
+        </button>
+        <button
+          type="button"
+          className="ghost"
+          disabled={busy || !canTranslate(props.active)}
+          onClick={translate}
+        >
+          번역하기
         </button>
       </div>
       <div className="chat-log" role="log" aria-live="polite">

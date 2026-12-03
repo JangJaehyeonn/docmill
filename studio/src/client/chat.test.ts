@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEvent,
+  canTranslate,
   formatPreflight,
   isCompareTool,
   parseComparison,
@@ -8,9 +9,37 @@ import {
   PREFLIGHT_NO_EDITOR_NOTE,
   PREFLIGHT_UNSAVED_NOTE,
   preflightText,
+  runExclusive,
+  saveThenTranslate,
   splitEvents,
+  type SaveResult,
+  translateMessage,
   type ChatItem,
 } from "./chat";
+
+describe("translateMessage", () => {
+  it("파일 경로와 번역본·정리본 요청을 담는다", () => {
+    const m = translateMessage("docs/report.docx");
+    expect(m).toContain("docs/report.docx");
+    expect(m).toContain("번역");
+    expect(m).toContain("apply_translation");
+    expect(m).toContain("make_translation_notes");
+  });
+
+  it("한글 파일은 정리본만 요청한다", () => {
+    const m = translateMessage("공문.hwp");
+    expect(m).toContain("공문.hwp");
+    expect(m).not.toContain("apply_translation");
+    expect(m).toContain("make_translation_notes");
+  });
+
+  it("지원하는 문서 종류만 번역할 수 있다", () => {
+    expect(canTranslate("a.DOCX")).toBe(true);
+    expect(canTranslate("a.hwpx")).toBe(true);
+    expect(canTranslate("a.pdf")).toBe(false);
+    expect(canTranslate(null)).toBe(false);
+  });
+});
 
 describe("formatPreflight", () => {
   it("항목별 상태와 위치 개수를 줄마다 적는다", () => {
@@ -105,5 +134,57 @@ describe("compare_versions 결과", () => {
     expect(parseComparison(undefined)).toBeNull();
     expect(parseComparison("not json")).toBeNull();
     expect(parseComparison('{"other":1}')).toBeNull();
+  });
+});
+
+describe("saveThenTranslate / runExclusive", () => {
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("저장 중에는 두 번째 번역하기·보내기가 시작되지 않는다", async () => {
+    const guard = { current: false };
+    const save = deferred<SaveResult>();
+    const sent: string[] = [];
+    const send = async (m: string): Promise<void> => {
+      sent.push(m);
+    };
+    const first = saveThenTranslate(guard, "a.docx", () => save.promise, send, () => undefined);
+    expect(guard.current).toBe(true);
+    // 저장이 끝나기 전 다시 번역하기·보내기를 눌러도 무시된다.
+    expect(await saveThenTranslate(guard, "a.docx", () => Promise.resolve("saved"), send, () => undefined)).toBe(false);
+    expect(await runExclusive(guard, () => send("다른 메시지"))).toBe(false);
+    expect(sent).toEqual([]);
+    save.resolve("saved");
+    expect(await first).toBe(true);
+    expect(sent).toEqual([translateMessage("a.docx")]);
+    expect(guard.current).toBe(false);
+  });
+
+  it("요청이 끝날 때까지 가드를 잡고, 실패해도 푼다", async () => {
+    const guard = { current: false };
+    const chat = deferred<void>();
+    const run = saveThenTranslate(guard, "a.pptx", () => Promise.resolve("saved"), () => chat.promise, () => undefined);
+    await Promise.resolve();
+    expect(guard.current).toBe(true);
+    chat.resolve();
+    await run;
+    expect(guard.current).toBe(false);
+    await expect(runExclusive(guard, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    expect(guard.current).toBe(false);
+  });
+
+  it("저장에 실패하면 요청을 보내지 않고 가드를 푼다", async () => {
+    for (const save of [() => Promise.resolve<SaveResult>("failed"), () => Promise.reject(new Error("io"))]) {
+      const guard = { current: false };
+      const sent: string[] = [];
+      let failed = 0;
+      await saveThenTranslate(guard, "a.hwp", save, async (m) => void sent.push(m), () => failed++);
+      expect(sent).toEqual([]);
+      expect(failed).toBe(1);
+      expect(guard.current).toBe(false);
+    }
   });
 });
