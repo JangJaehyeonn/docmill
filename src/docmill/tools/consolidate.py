@@ -162,7 +162,7 @@ def _sheet_xml(rows: list[list[str | float | None]]) -> str:
     return "".join(xml_rows)
 
 
-def _write_xlsx(path: Path, rows: list[list[str | float | None]]) -> None:
+def _write_xlsx(path: Path, rows: list[list[str | float | None]], sheet: str = "취합") -> None:
     ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
     rel_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     pkg = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -183,7 +183,7 @@ def _write_xlsx(path: Path, rows: list[list[str | float | None]]) -> None:
         ),
         "xl/workbook.xml": (
             f'{head}<workbook xmlns="{ns}" xmlns:r="{rel_ns}"><sheets>'
-            '<sheet name="취합" sheetId="1" r:id="rId1"/></sheets></workbook>'
+            f'<sheet name="{escape(sheet)}" sheetId="1" r:id="rId1"/></sheets></workbook>'
         ),
         "xl/_rels/workbook.xml.rels": (
             f'{head}<Relationships xmlns="{pkg}"><Relationship Id="rId1" '
