@@ -249,3 +249,49 @@ export function translateMessage(path: string): string {
     `${steps}. 핵심 요약과 용어 정리도 함께 넣어 줘.`
   );
 }
+
+/** 채팅 요청이 하나만 돌도록 동기적으로 잡는 실행 가드 (React `useRef<boolean>`와 같은 모양). */
+export interface RunGuard {
+  current: boolean;
+}
+
+/**
+ * 가드가 비어 있을 때만 `task`를 실행한다. 가드는 즉시(동기적으로) 잡고, 작업이 끝나면(성공·실패 모두) 푼다.
+ * 이미 다른 요청이 돌고 있으면 실행하지 않고 false를 돌려준다.
+ */
+export async function runExclusive(guard: RunGuard, task: () => Promise<void>): Promise<boolean> {
+  if (guard.current) return false;
+  guard.current = true;
+  try {
+    await task();
+  } finally {
+    guard.current = false;
+  }
+  return true;
+}
+
+export const TRANSLATE_SAVE_FAILED = "저장하지 못해 번역을 시작하지 않았어요. 다시 시도해 주세요.";
+
+/**
+ * [번역하기] 흐름 (FR-52): 가드를 잡은 채로 먼저 저장하고, 저장에 성공하면 번역 요청을 보낸다.
+ * 저장이 실패하면 요청을 보내지 않고 `onSaveFailed`를 부른다. 저장 중에도 가드가 잡혀 있어
+ * 다른 보내기·번역하기는 시작되지 않는다. 실행하지 않았으면 false.
+ */
+export function saveThenTranslate(
+  guard: RunGuard,
+  path: string,
+  save: (path: string) => Promise<SaveResult>,
+  send: (message: string) => Promise<void>,
+  onSaveFailed: () => void,
+): Promise<boolean> {
+  return runExclusive(guard, async () => {
+    let saved: SaveResult;
+    try {
+      saved = await save(path);
+    } catch {
+      saved = "failed";
+    }
+    if (saved === "failed") onSaveFailed();
+    else await send(translateMessage(path));
+  });
+}

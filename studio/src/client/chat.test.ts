@@ -9,7 +9,10 @@ import {
   PREFLIGHT_NO_EDITOR_NOTE,
   PREFLIGHT_UNSAVED_NOTE,
   preflightText,
+  runExclusive,
+  saveThenTranslate,
   splitEvents,
+  type SaveResult,
   translateMessage,
   type ChatItem,
 } from "./chat";
@@ -131,5 +134,57 @@ describe("compare_versions 결과", () => {
     expect(parseComparison(undefined)).toBeNull();
     expect(parseComparison("not json")).toBeNull();
     expect(parseComparison('{"other":1}')).toBeNull();
+  });
+});
+
+describe("saveThenTranslate / runExclusive", () => {
+  const deferred = <T,>() => {
+    let resolve!: (v: T) => void;
+    const promise = new Promise<T>((r) => (resolve = r));
+    return { promise, resolve };
+  };
+
+  it("저장 중에는 두 번째 번역하기·보내기가 시작되지 않는다", async () => {
+    const guard = { current: false };
+    const save = deferred<SaveResult>();
+    const sent: string[] = [];
+    const send = async (m: string): Promise<void> => {
+      sent.push(m);
+    };
+    const first = saveThenTranslate(guard, "a.docx", () => save.promise, send, () => undefined);
+    expect(guard.current).toBe(true);
+    // 저장이 끝나기 전 다시 번역하기·보내기를 눌러도 무시된다.
+    expect(await saveThenTranslate(guard, "a.docx", () => Promise.resolve("saved"), send, () => undefined)).toBe(false);
+    expect(await runExclusive(guard, () => send("다른 메시지"))).toBe(false);
+    expect(sent).toEqual([]);
+    save.resolve("saved");
+    expect(await first).toBe(true);
+    expect(sent).toEqual([translateMessage("a.docx")]);
+    expect(guard.current).toBe(false);
+  });
+
+  it("요청이 끝날 때까지 가드를 잡고, 실패해도 푼다", async () => {
+    const guard = { current: false };
+    const chat = deferred<void>();
+    const run = saveThenTranslate(guard, "a.pptx", () => Promise.resolve("saved"), () => chat.promise, () => undefined);
+    await Promise.resolve();
+    expect(guard.current).toBe(true);
+    chat.resolve();
+    await run;
+    expect(guard.current).toBe(false);
+    await expect(runExclusive(guard, () => Promise.reject(new Error("x")))).rejects.toThrow("x");
+    expect(guard.current).toBe(false);
+  });
+
+  it("저장에 실패하면 요청을 보내지 않고 가드를 푼다", async () => {
+    for (const save of [() => Promise.resolve<SaveResult>("failed"), () => Promise.reject(new Error("io"))]) {
+      const guard = { current: false };
+      const sent: string[] = [];
+      let failed = 0;
+      await saveThenTranslate(guard, "a.hwp", save, async (m) => void sent.push(m), () => failed++);
+      expect(sent).toEqual([]);
+      expect(failed).toBe(1);
+      expect(guard.current).toBe(false);
+    }
   });
 });
