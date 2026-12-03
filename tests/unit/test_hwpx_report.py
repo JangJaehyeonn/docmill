@@ -166,3 +166,18 @@ def test_tiny_total_is_written_without_exponent(tmp_path: Path) -> None:
     numbers = json.loads(out.with_name("t.hwpx.provenance.json").read_text("utf-8"))["numbers"]
     assert numbers[0]["value"] == 0.00005
     assert numbers[0]["source"]["digits"] == 5
+
+
+def test_float_residue_is_rounded_to_source_places(tmp_path: Path) -> None:
+    src = make_xlsx(tmp_path / "r.xlsx", [["부서", "매출"], ["가", 0.1], ["가", 0.2]])
+    out = tmp_path / "r.hwpx"
+    res = json.loads(
+        make_hwpx_report(source=str(src), group_by="부서", value="매출", title="t", out=str(out))
+    )
+    assert "error" not in res, res
+    texts = hwpx_paragraph_texts(out)
+    assert "가: 0.3" in texts
+    assert not any("0.30000000000000004" in t for t in texts)
+    numbers = json.loads(out.with_name("r.hwpx.provenance.json").read_text("utf-8"))["numbers"]
+    assert numbers[0]["value"] == 0.3
+    assert numbers[0]["source"]["digits"] == 1

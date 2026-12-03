@@ -20,7 +20,14 @@ from xml.etree import ElementTree as ET
 
 from docmill.runlog import current_run_id, new_run_id
 from docmill.tools.provenance import SheetTable, Sources, dump, provenance_path
-from docmill.tools.report import Group, ReportError, _publish, aggregate, read_table
+from docmill.tools.report import (
+    Group,
+    ReportError,
+    _publish,
+    _to_number,
+    aggregate,
+    read_table,
+)
 
 NS = {
     "ha": "http://www.hancom.co.kr/hwpml/2011/app",
@@ -159,12 +166,34 @@ def _paragraph(text: str, style: _Style, pid: int) -> ET.Element:
     return p
 
 
-def _total_text(total: float) -> str:
-    """합계를 문서에 쓸 글자로. 정수가 아니면 원본 정밀도를 그대로 쓴다."""
+def _total_text(total: float, places: int) -> str:
+    """합계를 문서에 쓸 글자로. 원본 값의 최대 소수 자릿수(places)에 맞춰 반올림한다."""
     if total == int(total):
         return f"{total:,.0f}"
-    # repr keeps the shortest round-trip digits; Decimal "f" avoids exponent form.
-    return format(Decimal(repr(total)), ",f")
+    # float sums can carry binary residue (0.1 + 0.2); round to the source precision.
+    # Decimal "f" avoids exponent form for tiny totals.
+    rounded = Decimal(repr(total)).quantize(Decimal(1).scaleb(-places))
+    if rounded == rounded.to_integral_value():
+        return f"{rounded:,.0f}"
+    return format(rounded, ",f")
+
+
+def _places(values: list[list[Any]], group_by: str, value: str) -> dict[str, int]:
+    """group_by 값별로 합산에 들어간 원본 값들의 최대 소수 자릿수."""
+    header = [str(c).strip() if c is not None else "" for c in values[0]]
+    g_idx, v_idx = header.index(group_by), header.index(value)
+    places: dict[str, int] = {}
+    for row_no, row in enumerate(values[1:], start=2):
+        cells = list(row) + [None] * (len(header) - len(row))
+        key = cells[g_idx]
+        number = _to_number(cells[v_idx], row_no, value)
+        if key is None or not str(key).strip() or number is None:
+            continue
+        exponent = Decimal(repr(number)).as_tuple().exponent
+        digits = -exponent if isinstance(exponent, int) and exponent < 0 else 0
+        name = str(key).strip()
+        places[name] = max(places.get(name, 0), digits)
+    return places
 
 
 def _cell_text(value: Any) -> str:
@@ -321,12 +350,14 @@ def _sec_pr() -> ET.Element:
 Content = dict[str, list[tuple[str, Any]]]
 
 
-def _content(table: SheetTable, groups: list[Group], args: dict[str, Any]) -> Content:
+def _content(
+    table: SheetTable, groups: list[Group], args: dict[str, Any], totals: dict[str, str]
+) -> Content:
     """자리 표시별로 들어갈 내용. `p`는 문단 글자, `t`는 표 행 목록이다."""
     return {
         "title": [("p", args["title"])],
         "body": [("p", s) for s in args["sentences"]],
-        "summary": [("p", f"{g.name}: {_total_text(g.total)}") for g in groups],
+        "summary": [("p", f"{g.name}: {totals[g.name]}") for g in groups],
         "table": [("t", table.values)],
     }
 
@@ -488,7 +519,11 @@ def _new_document(content: Content, builder: _Builder, out: Path) -> list[str]:
 
 
 def _numbers(
-    out: Path, sections: list[str], builder: _Builder, sources: Sources
+    out: Path,
+    sections: list[str],
+    builder: _Builder,
+    sources: Sources,
+    totals: dict[str, str],
 ) -> list[dict[str, Any]]:
     """저장한 hwpx에서 요약 줄 문단 번호를 찾아 출처 항목을 문서 순서대로 만든다."""
     entries: list[dict[str, Any]] = []
@@ -499,7 +534,7 @@ def _numbers(
                 group = builder.summary.get(int(p.get("id", "-1")))
                 if group is None:
                     continue
-                text = _total_text(group.total)
+                text = totals[group.name]
                 digits = len(text.partition(".")[2])
                 shown = float(text.replace(",", ""))
                 entries.append(
@@ -565,7 +600,9 @@ def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
         workdir = Path(tmp).resolve()
         table = read_table(Path(args["source"]), workdir)
         groups = aggregate(table.values, args["group_by"], args["value"])
-        content = _content(table, groups, args)
+        places = _places(table.values, args["group_by"], args["value"])
+        totals = {g.name: _total_text(g.total, places.get(g.name, 0)) for g in groups}
+        content = _content(table, groups, args, totals)
         builder = _Builder(groups)
         built = workdir / "report.hwpx"
         try:
@@ -574,7 +611,7 @@ def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
             else:
                 sections = _new_document(content, builder, built)
             sources = Sources(table, args["group_by"], args["value"])
-            numbers = _numbers(built, sections, builder, sources)
+            numbers = _numbers(built, sections, builder, sources, totals)
         except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
             raise ReportError("build", f"hwpx를 만들지 못했다: {exc}") from exc
         prov = provenance_path(built)
