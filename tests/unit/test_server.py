@@ -31,6 +31,7 @@ def test_every_registrar_is_applied_and_only_business_tools_exposed() -> None:
         "apply_translation",
         "make_translation_notes",
         "consolidate_workbooks",
+        "compare_periods",
     }
     names = {tool.name for tool in asyncio.run(server_module.build_server().list_tools())}
     assert server_module.TOOL_REGISTRARS

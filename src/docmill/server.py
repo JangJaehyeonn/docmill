@@ -23,6 +23,7 @@ from docmill.tools.guard import guarded_edit
 from docmill.tools.image import insert_image
 from docmill.tools.mask import mask_text, unmask_text
 from docmill.tools.official_style import check_official_style
+from docmill.tools.periods import compare_periods
 from docmill.tools.preflight import preflight
 from docmill.tools.refresh import refresh_links
 from docmill.tools.rehearse import register_reviewer, rehearse_review
@@ -140,6 +141,11 @@ def _register_consolidate(server: MCPServer) -> None:
     server.tool()(consolidate_workbooks)
 
 
+def _register_periods(server: MCPServer) -> None:
+    """`compare_periods` 업무 도구(FR-54)를 등록한다."""
+    server.tool()(compare_periods)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -159,6 +165,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_rehearse,
     _register_translate,
     _register_consolidate,
+    _register_periods,
 )
 
 
