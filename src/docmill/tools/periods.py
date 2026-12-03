@@ -36,7 +36,7 @@ RESULT_SHEET = "기간 비교"
 class Period:
     """한 달 파일에서 읽은 구분별 합계와 출처 정보."""
 
-    totals: dict[str, float]
+    totals: dict[str, Decimal]
     file: str
     sheet: str
     keys: str
@@ -64,7 +64,7 @@ def read_period(path: Path, group_by: str, value: str, label: str, work: Path) -
     grid = read_first_sheet(staged)
     headers = {c: x.text.strip() for c, x in grid.get(1, {}).items()}
     gcol, vcol = _find(headers, group_by, label, path), _find(headers, value, label, path)
-    totals: dict[str, float] = {}
+    totals: dict[str, Decimal] = {}
     excluded: list[int] = []
     rows = sorted(r for r in grid if r > 1)
     for r in rows:
@@ -74,18 +74,23 @@ def read_period(path: Path, group_by: str, value: str, label: str, work: Path) -
             excluded.append(r)
             continue
         name = key.text.strip()
-        totals[name] = totals.get(name, 0.0) + num.number
+        totals[name] = totals.get(name, Decimal(0)) + _dec(num.number)
     last = max([*rows, 2])
     g, v = column_letter(gcol), column_letter(vcol)
     sheet = _sheet_name(staged)
     return Period(totals, str(path), sheet, f"{g}2:{g}{last}", f"{v}2:{v}{last}", excluded)
 
 
-def _pct(change: float, previous: float) -> float | None:
+def _dec(value: float | Decimal) -> Decimal:
+    """float의 최단 표기(repr)로 Decimal을 만들어 이진 오차를 피한다."""
+    return value if isinstance(value, Decimal) else Decimal(repr(value))
+
+
+def _pct(change: float | Decimal, previous: float | Decimal) -> float | None:
     """증감률(%)을 소수 첫째 자리로 반올림한다. 전월이 0이면 None."""
     if previous == 0:
         return None
-    exact = Decimal(repr(change)) / Decimal(repr(previous)) * 100
+    exact = _dec(change) / _dec(previous) * 100
     return float(exact.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
@@ -94,14 +99,15 @@ def build_rows(current: Period, previous: Period) -> list[dict[str, Any]]:
     names = list(current.totals) + [n for n in previous.totals if n not in current.totals]
     rows = []
     for name in names:
-        prev, cur = previous.totals.get(name, 0.0), current.totals.get(name, 0.0)
+        prev = previous.totals.get(name, Decimal(0))
+        cur = current.totals.get(name, Decimal(0))
         change = cur - prev
         rows.append(
             {
                 "group": name,
-                "previous": prev,
-                "current": cur,
-                "change": change,
+                "previous": float(prev),
+                "current": float(cur),
+                "change": float(change),
                 "change_pct": _pct(change, prev),
             }
         )

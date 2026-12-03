@@ -36,3 +36,9 @@ def test_missing_column_reports_error(tmp_path: Path) -> None:
     cur = make_xlsx(tmp_path / "c.xlsx", [HEAD, ["가", 1]])
     res = json.loads(compare_periods(str(cur), str(cur), "없음", "매출", str(tmp_path / "o.xlsx")))
     assert res["step"] == "read"
+
+
+def test_pct_keeps_decimal_precision() -> None:
+    from decimal import Decimal
+
+    assert _pct(Decimal("259.9") - Decimal("200"), Decimal("200")) == 30.0
