@@ -31,7 +31,7 @@ def test_order_title_sentences_summary_table(tmp_path: Path) -> None:
     assert "error" not in res, res
     texts = hwpx_paragraph_texts(out)
     assert texts[:3] == ["제목", "문장 하나", "문장 둘"]
-    assert texts[3:5] == ["가: 1,500", "나: 2,500.50"]
+    assert texts[3:5] == ["가: 1,500", "나: 2,500.5"]
     assert hwpx_tables(out)[0][0] == ["부서", "매출"]
 
 
@@ -120,5 +120,36 @@ def test_failed_publish_restores_provenance(tmp_path: Path, monkeypatch: Any) ->
         real(src, dst)
 
     monkeypatch.setattr(mod, "_publish", flaky)
-    _make(tmp_path, title="다른")
+    _make(tmp_path, title="다른", sentences=["추가 문장"])
     assert prov.read_bytes() == before
+
+
+def test_template_header_cells_use_template_border_fill(tmp_path: Path) -> None:
+    _, tpl = _make(tmp_path, title="{{제목}}", sentences=["{{표}}"])
+    data = {}
+    with zipfile.ZipFile(tpl) as z:
+        for info in z.infolist():
+            data[info.filename] = z.read(info.filename)
+    data["Contents/header.xml"] = data["Contents/header.xml"].replace(b'id="2"', b'id="7"')
+    custom = tmp_path / "custom.hwpx"
+    with zipfile.ZipFile(custom, "w") as z:
+        for name, blob in data.items():
+            z.writestr(name, blob)
+    out = tmp_path / "filled.hwpx"
+    res, _ = _make(tmp_path, template=str(custom), out=str(out))
+    assert "error" not in res, res
+    with zipfile.ZipFile(tpl) as z:
+        kept = z.read("Contents/section0.xml").count(b'borderFillIDRef="2"')
+    with zipfile.ZipFile(out) as z:
+        # 템플릿에 원래 있던 칸만 2를 참조하고, 새로 넣은 머리글 칸은 쓰지 않는다
+        assert z.read("Contents/section0.xml").count(b'borderFillIDRef="2"') <= kept
+
+
+def test_fractional_total_keeps_full_precision(tmp_path: Path) -> None:
+    src = make_xlsx(tmp_path / "f.xlsx", [["부서", "매출"], ["가", 1.234], ["가", 1]])
+    out = tmp_path / "f.hwpx"
+    res = json.loads(
+        make_hwpx_report(source=str(src), group_by="부서", value="매출", title="t", out=str(out))
+    )
+    assert "error" not in res, res
+    assert "가: 2.234" in hwpx_paragraph_texts(out)

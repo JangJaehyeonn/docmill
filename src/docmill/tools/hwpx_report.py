@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,7 @@ from xml.etree import ElementTree as ET
 
 from docmill.runlog import current_run_id, new_run_id
 from docmill.tools.provenance import SheetTable, Sources, dump, provenance_path
-from docmill.tools.report import Group, ReportError, _fmt, _publish, aggregate, read_table
+from docmill.tools.report import Group, ReportError, _publish, aggregate, read_table
 
 NS = {
     "ha": "http://www.hancom.co.kr/hwpml/2011/app",
@@ -124,8 +125,16 @@ def _header_xml() -> str:
 class _Style:
     """문단·글자·표 테두리 서식 참조. 템플릿 자리 표시 문단의 서식을 그대로 물려받는다."""
 
-    def __init__(self, para: str = "0", style: str = "0", char: str = "0", fill: str = "1") -> None:
+    def __init__(
+        self,
+        para: str = "0",
+        style: str = "0",
+        char: str = "0",
+        fill: str = "1",
+        head_fill: str = "2",
+    ) -> None:
         self.para, self.style, self.char, self.fill = para, style, char, fill
+        self.head_fill = head_fill
 
 
 def _sub(parent: ET.Element, name: str, /, **attrs: str) -> ET.Element:
@@ -147,6 +156,11 @@ def _paragraph(text: str, style: _Style, pid: int) -> ET.Element:
     run = _sub(p, "run", charPrIDRef=style.char)
     _sub(run, "t").text = text
     return p
+
+
+def _total_text(total: float) -> str:
+    """합계를 문서에 쓸 글자로. 정수가 아니면 원본 정밀도를 그대로 쓴다."""
+    return f"{total:,.0f}" if total == int(total) else f"{total:,}"
 
 
 def _cell_text(value: Any) -> str:
@@ -218,7 +232,7 @@ def _table_cell(tr: ET.Element, text: str, pos: tuple[int, int], col_w: int, st:
         protect="0",
         editable="0",
         dirty="0",
-        borderFillIDRef="2" if row == 0 else st.fill,
+        borderFillIDRef=st.head_fill if row == 0 else st.fill,
     )
     sub = _sub(
         tc,
@@ -308,7 +322,7 @@ def _content(table: SheetTable, groups: list[Group], args: dict[str, Any]) -> Co
     return {
         "title": [("p", args["title"])],
         "body": [("p", s) for s in args["sentences"]],
-        "summary": [("p", f"{g.name}: {_fmt(g.total)}") for g in groups],
+        "summary": [("p", f"{g.name}: {_total_text(g.total)}") for g in groups],
         "table": [("t", table.values)],
     }
 
@@ -358,7 +372,7 @@ def _paragraph_text(p: ET.Element) -> str:
 def _style_of(p: ET.Element, fill: str) -> _Style:
     run = p.find(f"{_HP}run")
     char = run.get("charPrIDRef", "0") if run is not None else "0"
-    return _Style(p.get("paraPrIDRef", "0"), p.get("styleIDRef", "0"), char, fill)
+    return _Style(p.get("paraPrIDRef", "0"), p.get("styleIDRef", "0"), char, fill, fill)
 
 
 def _fill_section(root: ET.Element, content: Content, builder: _Builder, fill: str) -> None:
@@ -481,8 +495,9 @@ def _numbers(
                 group = builder.summary.get(int(p.get("id", "-1")))
                 if group is None:
                     continue
-                digits = 0 if group.total == int(group.total) else 2
-                shown = float(f"{group.total:.{digits}f}")
+                text = _total_text(group.total)
+                digits = len(text.partition(".")[2])
+                shown = float(text.replace(",", ""))
                 entries.append(
                     {
                         "value": int(shown) if digits == 0 else shown,
@@ -508,8 +523,24 @@ def _validate(args: dict[str, Any]) -> None:
         raise ReportError("arguments", "sentences는 문자열 목록이어야 한다")
 
 
+_LOCKS: dict[Path, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(out: Path) -> threading.Lock:
+    """같은 출력 경로에는 같은 잠금을 돌려준다(프로세스 안에서만 유효)."""
+    key = out.resolve()
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.Lock())
+
+
 def _publish_both(prov: Path, built: Path, out: Path) -> None:
     """출처를 먼저, 문서를 마지막에 게시한다. 문서 게시가 실패하면 출처를 되돌린다."""
+    with _lock_for(out):
+        _publish_locked(prov, built, out)
+
+
+def _publish_locked(prov: Path, built: Path, out: Path) -> None:
     target = provenance_path(out)
     old = target.read_bytes() if target.is_file() else None
     _publish(prov, target)
