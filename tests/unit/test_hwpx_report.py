@@ -153,3 +153,16 @@ def test_fractional_total_keeps_full_precision(tmp_path: Path) -> None:
     )
     assert "error" not in res, res
     assert "가: 2.234" in hwpx_paragraph_texts(out)
+
+
+def test_tiny_total_is_written_without_exponent(tmp_path: Path) -> None:
+    src = make_xlsx(tmp_path / "t.xlsx", [["부서", "매출"], ["가", 0.00005]])
+    out = tmp_path / "t.hwpx"
+    res = json.loads(
+        make_hwpx_report(source=str(src), group_by="부서", value="매출", title="t", out=str(out))
+    )
+    assert "error" not in res, res
+    assert "가: 0.00005" in hwpx_paragraph_texts(out)
+    numbers = json.loads(out.with_name("t.hwpx.provenance.json").read_text("utf-8"))["numbers"]
+    assert numbers[0]["value"] == 0.00005
+    assert numbers[0]["source"]["digits"] == 5

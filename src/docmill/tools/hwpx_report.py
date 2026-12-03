@@ -13,6 +13,7 @@ import re
 import tempfile
 import threading
 import zipfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -160,7 +161,10 @@ def _paragraph(text: str, style: _Style, pid: int) -> ET.Element:
 
 def _total_text(total: float) -> str:
     """합계를 문서에 쓸 글자로. 정수가 아니면 원본 정밀도를 그대로 쓴다."""
-    return f"{total:,.0f}" if total == int(total) else f"{total:,}"
+    if total == int(total):
+        return f"{total:,.0f}"
+    # repr keeps the shortest round-trip digits; Decimal "f" avoids exponent form.
+    return format(Decimal(repr(total)), ",f")
 
 
 def _cell_text(value: Any) -> str:
