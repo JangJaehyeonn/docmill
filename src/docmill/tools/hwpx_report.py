@@ -321,6 +321,19 @@ class _Builder:
         self.groups = groups
         self.summary: dict[int, Group] = {}
 
+    def take_id(self) -> int:
+        """아직 쓰지 않은 문단 id 하나를 배정한다."""
+        pid = self.next_id
+        self.next_id += 1
+        return pid
+
+    def reserve(self, root: ET.Element) -> None:
+        """템플릿에 이미 있는 id보다 큰 값부터 새 id를 배정하도록 한다."""
+        for elem in root.iter():
+            raw = elem.get("id", "")
+            if raw.isdigit():
+                self.next_id = max(self.next_id, int(raw) + 1)
+
     def make(self, kind: str, items: list[tuple[str, Any]], style: _Style) -> list[ET.Element]:
         """kind 자리에 들어갈 문단 요소들을 만든다."""
         made: list[ET.Element] = []
@@ -352,13 +365,43 @@ def _fill_section(root: ET.Element, content: Content, builder: _Builder, fill: s
     """구역의 최상위 자리 표시 문단을 생성한 내용으로 바꾼다. 다른 문단은 건드리지 않는다."""
     by_text = {v: k for k, v in PLACEHOLDERS.items()}
     for child in list(root):
-        kind = by_text.get(_paragraph_text(child).strip()) if child.tag == f"{_HP}p" else None
+        kind = by_text.get(_paragraph_text(child)) if child.tag == f"{_HP}p" else None
         if kind is None:
             continue
         index = list(root).index(child)
         root.remove(child)
-        for offset, elem in enumerate(builder.make(kind, content[kind], _style_of(child, fill))):
+        style = _style_of(child, fill)
+        made = builder.make(kind, content[kind], style)
+        for offset, elem in enumerate(made):
             root.insert(index + offset, elem)
+        _keep_section_settings(root, child, index, made, builder, style)
+
+
+def _keep_section_settings(
+    root: ET.Element,
+    removed: ET.Element,
+    index: int,
+    made: list[ET.Element],
+    builder: _Builder,
+    style: _Style,
+) -> None:
+    """지운 자리 표시 문단의 구역 설정(secPr)을 대신 들어간 문단으로 옮긴다."""
+    moved = [e for run in removed.findall(f"{_HP}run") for e in run if e.tag == f"{_HP}secPr"]
+    if not moved:
+        return
+    target = made[0] if made else None
+    if target is None:
+        following = root[index] if index < len(root) else None
+        if following is not None and following.tag == f"{_HP}p":
+            target = following
+        else:
+            target = _paragraph("", style, builder.take_id())
+            root.insert(index, target)
+    run = target.find(f"{_HP}run")
+    if run is None:
+        return
+    for offset, elem in enumerate(moved):
+        run.insert(offset, elem)
 
 
 def _template_fill(template: Path) -> str:
@@ -390,6 +433,9 @@ def _from_template(template: Path, content: Content, builder: _Builder, out: Pat
     sections: list[str] = []
     parts: list[tuple[str, bytes]] = []
     with zipfile.ZipFile(template) as src:
+        for info in src.infolist():
+            if _SECTION.fullmatch(info.filename):
+                builder.reserve(ET.fromstring(src.read(info.filename)))
         for info in src.infolist():
             data = src.read(info.filename)
             if _SECTION.fullmatch(info.filename):
@@ -462,6 +508,21 @@ def _validate(args: dict[str, Any]) -> None:
         raise ReportError("arguments", "sentences는 문자열 목록이어야 한다")
 
 
+def _publish_both(prov: Path, built: Path, out: Path) -> None:
+    """출처를 먼저, 문서를 마지막에 게시한다. 문서 게시가 실패하면 출처를 되돌린다."""
+    target = provenance_path(out)
+    old = target.read_bytes() if target.is_file() else None
+    _publish(prov, target)
+    try:
+        _publish(built, out)
+    except BaseException:
+        if old is None:
+            target.unlink(missing_ok=True)
+        else:
+            target.write_bytes(old)
+        raise
+
+
 def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
     _validate(args)
     out = Path(args["out"])
@@ -484,8 +545,7 @@ def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
         prov = provenance_path(built)
         prov.write_bytes(dump(numbers))
         out.parent.mkdir(parents=True, exist_ok=True)
-        _publish(prov, provenance_path(out))
-        _publish(built, out)  # publish the document last, after everything else succeeded
+        _publish_both(prov, built, out)
     return {
         "output": str(out),
         "provenance": str(provenance_path(out)),

@@ -77,3 +77,48 @@ def test_failures_create_no_file(tmp_path: Path) -> None:
     assert res["step"] == "columns" and not out.exists()
     res, out = _make(tmp_path, template=str(tmp_path / "none.hwpx"))
     assert res["step"] == "template" and not out.exists()
+
+
+def test_template_ids_do_not_collide(tmp_path: Path) -> None:
+    _, tpl = _make(tmp_path, title="보존", sentences=["{{요약}}"])
+    out = tmp_path / "filled.hwpx"
+    res, _ = _make(tmp_path, template=str(tpl), out=str(out))
+    assert "error" not in res, res
+    numbers = json.loads(out.with_name("filled.hwpx.provenance.json").read_text("utf-8"))["numbers"]
+    assert len(numbers) == 2
+    assert [n["location"]["paragraph"] for n in numbers] == [2, 3]
+
+
+def test_whitespace_padded_placeholder_is_kept(tmp_path: Path) -> None:
+    _, tpl = _make(tmp_path, title=" {{제목}} ")
+    out = tmp_path / "filled.hwpx"
+    _make(tmp_path, template=str(tpl), out=str(out), title="새 제목")
+    assert " {{제목}} " in hwpx_paragraph_texts(out)
+
+
+def test_section_settings_survive_placeholder_removal(tmp_path: Path) -> None:
+    _, tpl = _make(tmp_path, title="{{제목}}", sentences=[])
+    for sentences, name in (([], "a"), (["x"], "b")):
+        out = tmp_path / f"{name}.hwpx"
+        res, _ = _make(tmp_path, template=str(tpl), out=str(out), sentences=sentences)
+        assert "error" not in res, res
+        with zipfile.ZipFile(out) as z:
+            assert b"secPr" in z.read("Contents/section0.xml")
+
+
+def test_failed_publish_restores_provenance(tmp_path: Path, monkeypatch: Any) -> None:
+    import docmill.tools.hwpx_report as mod
+
+    _, out = _make(tmp_path)
+    prov = out.with_name("r.hwpx.provenance.json")
+    before = prov.read_bytes()
+    real = mod._publish
+
+    def flaky(src: Path, dst: Path) -> None:
+        if dst == out:
+            raise OSError("disk full")
+        real(src, dst)
+
+    monkeypatch.setattr(mod, "_publish", flaky)
+    _make(tmp_path, title="다른")
+    assert prov.read_bytes() == before
