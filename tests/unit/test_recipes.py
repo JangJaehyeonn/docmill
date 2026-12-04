@@ -74,3 +74,15 @@ def test_step_output_becomes_step_variable() -> None:
         ["/o.pptx", None],
     )
     assert steps[1]["args"] == {"document": "$step1", "source": "$input"}
+
+
+def test_build_steps_monthly_variables() -> None:
+    calls = [
+        ("consolidate_workbooks", {"sources": "/w/oct", "out": "/w/m.xlsx"}),
+        ("compare_periods", {"current": "/w/m.xlsx", "previous": "/w/s.xlsx", "out": "/w/c.xlsx"}),
+        ("make_hwpx_report", {"source": "/w/c.xlsx", "out": "/w/r.hwpx"}),
+    ]
+    steps = build_steps(calls, ["/w/m.xlsx", "/w/c.xlsx", "/w/r.hwpx"])
+    assert steps[0]["args"] == {"sources": "$input"}
+    assert steps[1]["args"] == {"current": "$step1", "previous": "$previous"}
+    assert steps[2]["args"] == {"source": "$step2"}

@@ -20,14 +20,22 @@ from docmill.inputschema import SchemaError, read_input_schema
 from docmill.runlog import current_run_id, get_home, new_run_id
 
 RECIPE_TOOLS = frozenset(
-    {"excel_to_report_ppt", "doc_to_task_table", "apply_template", "verify_numbers"}
+    {
+        "excel_to_report_ppt",
+        "doc_to_task_table",
+        "apply_template",
+        "verify_numbers",
+        "consolidate_workbooks",
+        "compare_periods",
+        "make_hwpx_report",
+    }
 )
 # Edit tools: logged for repeat detection (FR-49) but not replayable by run_recipe.
 LOG_ONLY_TOOLS = frozenset({"guarded_edit"})
 # Arguments that hold input file paths -> become `$name` variables.
-INPUT_ARGS = ("input", "document", "source")
+INPUT_ARGS = ("input", "document", "source", "sources", "current", "previous")
 # Environment-dependent arguments are not stored; the runner supplies them.
-DROPPED_ARGS = frozenset({"out_dir"})
+DROPPED_ARGS = frozenset({"out_dir", "out"})
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -85,7 +93,7 @@ def recording(fn: _F, recorder: SessionRecorder) -> _F:
         data = _parse_success(value)
         if data is not None:
             bound = inspect.signature(fn).bind_partial(*args, **kwargs)
-            path = data.get("path")
+            path = data.get("path", data.get("output"))
             record(fn.__name__, dict(bound.arguments), path if isinstance(path, str) else None)
         return value
 
@@ -110,6 +118,16 @@ def _build(
     produced: dict[str, int] = {}  # output path -> step number that made it
     variables: dict[str, str] = {}  # path -> variable
     steps: list[dict[str, Any]] = []
+
+    def variable(key: str, path: str) -> str:
+        if path in produced:
+            return f"$step{produced[path]}"
+        if path not in variables:
+            prefix = "$previous" if key == "previous" else "$input"
+            taken = sum(1 for v in variables.values() if v.startswith(prefix))
+            variables[path] = prefix if taken == 0 else f"{prefix}{taken + 1}"
+        return variables[path]
+
     for number, (tool, args) in enumerate(calls, start=1):
         stored: dict[str, Any] = {}
         for key in sorted(args):
@@ -117,13 +135,9 @@ def _build(
                 continue
             value = args[key]
             if key in INPUT_ARGS and isinstance(value, str):
-                if value in produced:
-                    value = f"$step{produced[value]}"
-                else:
-                    if value not in variables:
-                        count = len(variables) + 1
-                        variables[value] = "$input" if count == 1 else f"$input{count}"
-                    value = variables[value]
+                value = variable(key, value)
+            elif key in INPUT_ARGS and isinstance(value, list):
+                value = [variable(key, v) if isinstance(v, str) else v for v in value]
             stored[key] = value
         steps.append({"tool": tool, "args": stored})
         output = outputs[number - 1] if outputs and number <= len(outputs) else None

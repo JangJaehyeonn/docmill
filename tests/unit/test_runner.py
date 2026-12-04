@@ -208,3 +208,13 @@ def test_preflight_includes_verify_numbers_columns(
     out = json.loads(run_recipe("r", str(src), str(tmp_path / "out")))
     assert out["step"] == "preflight" and "'이익'" in out["error"]
     assert called == [] and not (tmp_path / "out").exists()
+
+
+def test_check_variables_reports_missing_names() -> None:
+    from docmill.runner import MissingVariablesError, check_variables
+
+    steps = [{"tool": "compare_periods", "args": {"current": "$step1", "previous": "$previous"}}]
+    with pytest.raises(MissingVariablesError) as info:
+        check_variables(steps, {"input"})
+    assert info.value.missing == ["previous"]
+    check_variables(steps, {"input", "previous"})
