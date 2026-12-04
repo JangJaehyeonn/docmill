@@ -105,3 +105,10 @@ def test_produced_path_is_normalized_before_linking() -> None:
     ]
     steps = build_steps(calls, ["m.xlsx", None])
     assert steps[1]["args"]["current"] == "$step1"
+
+
+def test_expected_values_are_not_turned_into_variables() -> None:
+    steps = build_steps(
+        [("consolidate_workbooks", {"sources": ["/w/a.xlsx"], "expected": ["$VIP"]})]
+    )
+    assert steps[0]["args"] == {"expected": ["$VIP"], "sources": ["$input"]}

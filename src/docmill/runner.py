@@ -24,7 +24,7 @@ from docmill.inputschema import (
     suggest_mapping,
     using_column_map,
 )
-from docmill.recipes import RECIPE_TOOLS, TEXT_ARGS, RecipeError, recipes_dir
+from docmill.recipes import RECIPE_TOOLS, RecipeError, is_input_arg, recipes_dir
 from docmill.runlog import (
     current_run_id,
     get_home,
@@ -78,13 +78,17 @@ def _variable_names(value: Any) -> list[str]:
 
 
 def check_variables(steps: list[dict[str, Any]], provided: set[str]) -> None:
-    """`$stepN`이 아닌 변수 중 값이 없는 것이 있으면 실행 전에 `MissingVariablesError`를 낸다."""
+    """입력 파일 인자의 변수(`$stepN` 제외) 중 값이 없는 것이 있으면 `MissingVariablesError`를 낸다.
+
+    입력 파일 인자가 아닌 값(문장, 기대 값 목록 등)의 `$`는 글자 그대로이므로 검사하지 않는다.
+    """
     missing: list[str] = []
     first = ""
     for index, step in enumerate(steps, start=1):
         args = step.get("args", {})
+        tool = str(step.get("tool", ""))
         for key in sorted(args):
-            if key in TEXT_ARGS:
+            if not is_input_arg(tool, key):
                 continue
             for name in _variable_names(args[key]):
                 if re.fullmatch(r"step\d+", name) or name in provided or name in missing:
@@ -124,15 +128,18 @@ def _bind_one(value: Any, variables: dict[str, str], step: str) -> Any:
     return value
 
 
-def bind_args(args: dict[str, Any], variables: dict[str, str], step: str) -> dict[str, Any]:
-    """인자 값이 `$변수`이면 바인딩된 값으로 바꾼다.
+def bind_args(
+    args: dict[str, Any], variables: dict[str, str], step: str, tool: str = ""
+) -> dict[str, Any]:
+    """`tool`의 입력 파일 인자 값이 `$변수`이면 바인딩된 값으로 바꾼다.
 
     `$input`은 입력 파일, `$stepN`은 N번째 단계 산출물이다. 알 수 없는 변수는 `RecipeError`.
+    입력 파일 인자가 아닌 값(문장, 기대 값 목록 등)은 `$`로 시작해도 그대로 둔다.
     """
     bound: dict[str, Any] = {}
     for key in sorted(args):
         value = args[key]
-        if key in TEXT_ARGS:
+        if not is_input_arg(tool, key):
             pass
         elif isinstance(value, list):
             value = [_bind_one(v, variables, step) for v in value]
@@ -148,7 +155,7 @@ def _run_step(index: int, step: dict[str, Any], variables: dict[str, str]) -> di
     runner = RUNNERS.get(tool) if isinstance(tool, str) else None
     if runner is None:
         raise RecipeError(label, f"실행할 수 없는 도구다: {tool!r}")
-    args = bind_args(step.get("args", {}), variables, label)
+    args = bind_args(step.get("args", {}), variables, label, str(tool))
     suffix = OUT_SUFFIX.get(tool) if isinstance(tool, str) else None
     token = set_current_step(index)  # unique output name per step within one run
     if suffix is not None:  # result path lives in the run's own output folder
@@ -291,7 +298,9 @@ def verify_outputs(steps: list[dict[str, Any]], variables: dict[str, str], docum
     )
     report_step = _report_origin(steps, produced_by)
     for index, step in [report_step] if report_step else []:
-        args = bind_args(step.get("args", {}), variables, f"{index}:excel_to_report_ppt")
+        args = bind_args(
+            step.get("args", {}), variables, f"{index}:excel_to_report_ppt", "excel_to_report_ppt"
+        )
         if not all(isinstance(args.get(k), str) for k in ("input", "group_by", "value")):
             continue  # nothing to compare against
         data = json.loads(verify_numbers(document, args["input"], args["group_by"], args["value"]))

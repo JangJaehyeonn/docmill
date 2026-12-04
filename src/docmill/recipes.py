@@ -34,8 +34,8 @@ RECIPE_TOOLS = frozenset(
 LOG_ONLY_TOOLS = frozenset({"guarded_edit"})
 # Arguments that hold input file paths -> become `$name` variables.
 INPUT_ARGS = ("input", "document", "source", "sources", "current", "previous")
-# Free-text arguments: a leading `$` is literal text, never a variable.
-TEXT_ARGS = frozenset({"sentences"})
+# Per-tool arguments that also hold input file paths (elsewhere `template` is a theme name).
+TOOL_INPUT_ARGS = {"make_hwpx_report": frozenset({"template"})}
 # Environment-dependent arguments are not stored; the runner supplies them.
 DROPPED_ARGS = frozenset({"out_dir", "out"})
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -81,6 +81,14 @@ def _parse_success(value: Any) -> dict[str, Any] | None:
     except ValueError:
         return None
     return data if isinstance(data, dict) and "error" not in data else None
+
+
+def is_input_arg(tool: str, key: str) -> bool:
+    """`tool`의 `key` 인자가 입력 파일 경로(`$변수` 대상)인지 알려준다.
+
+    그 밖의 값(문장·기대 값 목록 등)은 `$`로 시작해도 글자 그대로다.
+    """
+    return key in INPUT_ARGS or key in TOOL_INPUT_ARGS.get(tool, frozenset())
 
 
 def recording(fn: _F, recorder: SessionRecorder) -> _F:
@@ -136,7 +144,7 @@ def _build(
             if key in DROPPED_ARGS:
                 continue
             value = args[key]
-            is_input = key in INPUT_ARGS or (tool == "make_hwpx_report" and key == "template")
+            is_input = is_input_arg(tool, key)
             if is_input and isinstance(value, str):
                 value = variable(key, value)
             elif is_input and isinstance(value, list):
