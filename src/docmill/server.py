@@ -20,6 +20,7 @@ from docmill.tools.compare import compare_versions
 from docmill.tools.consolidate import consolidate_workbooks
 from docmill.tools.contradictions import find_contradictions
 from docmill.tools.guard import guarded_edit
+from docmill.tools.hwpx_report import make_hwpx_report
 from docmill.tools.image import insert_image
 from docmill.tools.mask import mask_text, unmask_text
 from docmill.tools.official_style import check_official_style
@@ -146,6 +147,11 @@ def _register_periods(server: MCPServer) -> None:
     server.tool()(compare_periods)
 
 
+def _register_hwpx_report(server: MCPServer) -> None:
+    """`make_hwpx_report` 업무 도구(FR-55)를 등록한다."""
+    server.tool()(make_hwpx_report)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -166,6 +172,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_translate,
     _register_consolidate,
     _register_periods,
+    _register_hwpx_report,
 )
 
 
