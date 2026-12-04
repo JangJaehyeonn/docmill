@@ -34,6 +34,8 @@ RECIPE_TOOLS = frozenset(
 LOG_ONLY_TOOLS = frozenset({"guarded_edit"})
 # Arguments that hold input file paths -> become `$name` variables.
 INPUT_ARGS = ("input", "document", "source", "sources", "current", "previous")
+# Free-text arguments: a leading `$` is literal text, never a variable.
+TEXT_ARGS = frozenset({"sentences"})
 # Environment-dependent arguments are not stored; the runner supplies them.
 DROPPED_ARGS = frozenset({"out_dir", "out"})
 _BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
@@ -120,8 +122,8 @@ def _build(
     steps: list[dict[str, Any]] = []
 
     def variable(key: str, path: str) -> str:
-        if path in produced:
-            return f"$step{produced[path]}"
+        if os.path.normpath(path) in produced:
+            return f"$step{produced[os.path.normpath(path)]}"
         if path not in variables:
             prefix = "$previous" if key == "previous" else "$input"
             taken = sum(1 for v in variables.values() if v.startswith(prefix))
@@ -134,15 +136,16 @@ def _build(
             if key in DROPPED_ARGS:
                 continue
             value = args[key]
-            if key in INPUT_ARGS and isinstance(value, str):
+            is_input = key in INPUT_ARGS or (tool == "make_hwpx_report" and key == "template")
+            if is_input and isinstance(value, str):
                 value = variable(key, value)
-            elif key in INPUT_ARGS and isinstance(value, list):
+            elif is_input and isinstance(value, list):
                 value = [variable(key, v) if isinstance(v, str) else v for v in value]
             stored[key] = value
         steps.append({"tool": tool, "args": stored})
         output = outputs[number - 1] if outputs and number <= len(outputs) else None
         if output is not None:
-            produced[output] = number
+            produced[os.path.normpath(output)] = number
     return steps, variables
 
 

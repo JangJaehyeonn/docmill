@@ -24,7 +24,7 @@ from docmill.inputschema import (
     suggest_mapping,
     using_column_map,
 )
-from docmill.recipes import RECIPE_TOOLS, RecipeError, recipes_dir
+from docmill.recipes import RECIPE_TOOLS, TEXT_ARGS, RecipeError, recipes_dir
 from docmill.runlog import (
     current_run_id,
     get_home,
@@ -84,6 +84,8 @@ def check_variables(steps: list[dict[str, Any]], provided: set[str]) -> None:
     for index, step in enumerate(steps, start=1):
         args = step.get("args", {})
         for key in sorted(args):
+            if key in TEXT_ARGS:
+                continue
             for name in _variable_names(args[key]):
                 if re.fullmatch(r"step\d+", name) or name in provided or name in missing:
                     continue
@@ -130,7 +132,9 @@ def bind_args(args: dict[str, Any], variables: dict[str, str], step: str) -> dic
     bound: dict[str, Any] = {}
     for key in sorted(args):
         value = args[key]
-        if isinstance(value, list):
+        if key in TEXT_ARGS:
+            pass
+        elif isinstance(value, list):
             value = [_bind_one(v, variables, step) for v in value]
         else:
             value = _bind_one(value, variables, step)
@@ -347,7 +351,9 @@ def execute_recipe(
     path = _deliver(produced[-1], out_dir, recipe) if out_dir else produced[-1]
     if out_dir and len(produced) > 1:  # single-output recipes deliver only the final file
         for item in produced:
-            shutil.copyfile(item, Path(out_dir) / Path(item).name)
+            copy_target = Path(out_dir) / Path(item).name
+            if not (copy_target.exists() and copy_target.samefile(item)):
+                shutil.copyfile(item, copy_target)
     return {
         "recipe": recipe,
         "path": path,

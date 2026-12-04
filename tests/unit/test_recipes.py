@@ -86,3 +86,22 @@ def test_build_steps_monthly_variables() -> None:
     assert steps[0]["args"] == {"sources": "$input"}
     assert steps[1]["args"] == {"current": "$step1", "previous": "$previous"}
     assert steps[2]["args"] == {"source": "$step2"}
+
+
+def test_hwpx_template_becomes_variable_but_other_templates_stay() -> None:
+    calls = [
+        ("make_hwpx_report", {"source": "/w/a.xlsx", "template": "/w/t.hwpx"}),
+        ("apply_template", {"input": "/w/a.xlsx", "template": "theme"}),
+    ]
+    steps = build_steps(calls)
+    assert steps[0]["args"]["template"] == "$input2"
+    assert steps[1]["args"]["template"] == "theme"
+
+
+def test_produced_path_is_normalized_before_linking() -> None:
+    calls = [
+        ("consolidate_workbooks", {"sources": ["/w/a.xlsx"], "out": "./m.xlsx"}),
+        ("compare_periods", {"current": "m.xlsx", "previous": "/w/p.xlsx"}),
+    ]
+    steps = build_steps(calls, ["m.xlsx", None])
+    assert steps[1]["args"]["current"] == "$step1"

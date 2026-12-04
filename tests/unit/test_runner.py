@@ -218,3 +218,13 @@ def test_check_variables_reports_missing_names() -> None:
         check_variables(steps, {"input"})
     assert info.value.missing == ["previous"]
     check_variables(steps, {"input", "previous"})
+
+
+def test_sentences_with_dollar_prefix_are_literal() -> None:
+    from docmill.runner import bind_args, check_variables
+
+    args = {"sentences": ["$50 up"], "source": "$input"}
+    check_variables([{"tool": "make_hwpx_report", "args": args}], {"input"})
+    bound = bind_args(args, {"$input": "/w/a.xlsx"}, "1")
+    assert bound["sentences"] == ["$50 up"]
+    assert bound["source"] == "/w/a.xlsx"
