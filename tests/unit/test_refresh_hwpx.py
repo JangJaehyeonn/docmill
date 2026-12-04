@@ -41,6 +41,19 @@ def test_workspace_requires_xlsx_source(tmp_path: Path) -> None:
     assert res["step"] == "source"
 
 
+def test_unresolvable_other_source_does_not_hide_document(tmp_path: Path) -> None:
+    src, _ = _build(tmp_path)
+    sidecars = list(tmp_path.glob("r.hwpx.*"))
+    assert sidecars, "출처 파일이 있어야 한다"
+    data = json.loads(sidecars[0].read_text(encoding="utf-8"))
+    extra = json.loads(json.dumps(data["numbers"][0]))
+    extra["source"]["file"] = "../../../nowhere/a.xlsx"
+    data["numbers"].append(extra)
+    sidecars[0].write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    res = json.loads(refresh_links(source=str(src), workspace=str(tmp_path)))
+    assert [Path(d["document"]).name for d in res["documents"]] == ["r.hwpx"], res
+
+
 def test_source_outside_workspace_is_rejected(tmp_path: Path) -> None:
     src, _ = _build(tmp_path)
     inner = tmp_path / "ws"

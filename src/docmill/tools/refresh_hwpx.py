@@ -258,10 +258,19 @@ def _uses_source(document: Path, source: Path, workspace: Path) -> bool:
     try:
         data = json.loads(provenance_path(document).read_text(encoding="utf-8"))
         files = {n["source"]["file"] for n in data["numbers"]}
-        return any(
-            _source_path(f, document, workspace) == source for f in files if isinstance(f, str)
-        )
-    except (OSError, ValueError, KeyError, TypeError, RefreshError):
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return any(
+        _points_to(f, document, workspace, source)
+        for f in sorted(f for f in files if isinstance(f, str))
+    )
+
+
+def _points_to(name: str, document: Path, workspace: Path, source: Path) -> bool:
+    """출처 파일 하나가 이 원본인지 본다. 다른 원본을 해석하지 못해도 나머지 연결은 계속 본다."""
+    try:
+        return _source_path(name, document, workspace) == source
+    except RefreshError:
         return False
 
 
