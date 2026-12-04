@@ -885,18 +885,26 @@ def _refresh(document: Path, run_id: str, workspace: Path | None = None) -> dict
     }
 
 
-def refresh_links(document: str) -> str:
+def refresh_links(document: str = "", source: str = "", workspace: str = "") -> str:
     """문서의 숫자를 연결된 원본 엑셀의 최신 값으로 고친다 (살아 있는 문서).
 
-    document는 `excel_to_report_ppt`로 만든 pptx 경로다. 문서 옆
-    `<문서 이름>.provenance.json`의 출처(원본 파일·시트·셀 범위·집계 방식)로 원본을 다시
-    집계해, 값이 바뀐 그래프 점과 합계·비중 문장의 숫자만 문서 자리에서 고치고
+    document는 `excel_to_report_ppt`로 만든 pptx 또는 `make_hwpx_report`로 만든 hwpx 경로다.
+    문서 옆 `<문서 이름>.provenance.json`의 출처(원본 파일·시트·셀 범위·집계 방식)로 원본을 다시
+    집계해, 값이 바뀐 그래프 점·합계·비중 문장·hwpx 요약 줄과 표의 숫자만 문서 자리에서 고치고
     provenance.json도 새 값으로 갱신한다. 결과 JSON의 changes는 바뀐 위치 목록
     (location·label·old·new)이고, 원본이 그대로면 빈 목록이며 파일은 바이트 단위로 그대로다.
     숫자만 바꿔서는 맞출 수 없는 곳(요약의 최대 항목 변경, 원본에 새로 생긴 항목)은
     warnings에 담는다. 실패하면 error와 실패한 단계(step)를 담는다.
+
+    document 대신 source(원본 엑셀)와 workspace(작업 폴더)를 주면, 작업 폴더 안에서 그 원본을
+    출처로 쓰는 모든 문서(pptx·hwpx)를 한 번에 고친다. 결과의 documents에 문서마다
+    document·changes·warnings를 담는다. 작업 폴더 밖 문서는 고치지 않는다.
     """
-    return refresh_links_within(document, None)
+    if source:
+        from docmill.tools.refresh_hwpx import refresh_workspace  # lazy: imports this module
+
+        return refresh_workspace(source, workspace or str(Path(source).parent))
+    return refresh_links_within(document, workspace or None)
 
 
 def refresh_links_within(document: str, workspace: str | None) -> str:
@@ -908,10 +916,18 @@ def refresh_links_within(document: str, workspace: str | None) -> str:
     run_id = current_run_id() or new_run_id()
     root = Path(workspace) if workspace else None
     try:
-        _check_input(Path(document))
-        _inside(Path(document), root, "input", "문서")
-        with _document_lock(Path(document)):
-            result = _refresh(Path(document), run_id, root)
+        path = Path(document)
+        if path.suffix.lower() == ".hwpx":
+            from docmill.tools.refresh_hwpx import refresh_hwpx  # lazy: imports this module
+
+            _inside(path, root, "input", "문서")
+            with _document_lock(path):
+                result = refresh_hwpx(path, run_id, root)
+        else:
+            _check_input(path)
+            _inside(path, root, "input", "문서")
+            with _document_lock(path):
+                result = _refresh(path, run_id, root)
     except RefreshError as exc:
         result = {"error": exc.message, "step": exc.step, "run_id": run_id}
     except Exception as exc:  # file failures must not kill the server

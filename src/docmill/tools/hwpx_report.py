@@ -19,7 +19,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from docmill.runlog import current_run_id, new_run_id
-from docmill.tools.provenance import SheetTable, Sources, dump, provenance_path
+from docmill.tools.provenance import SheetTable, Sources, column_letter, dump, provenance_path
 from docmill.tools.report import (
     Group,
     ReportError,
@@ -373,6 +373,7 @@ class _Builder:
         self.next_id = 1000000
         self.groups = groups
         self.summary: dict[int, Group] = {}
+        self.tables: set[int] = set()  # ids of the paragraphs holding a generated table
 
     def take_id(self) -> int:
         """아직 쓰지 않은 문단 id 하나를 배정한다."""
@@ -395,6 +396,7 @@ class _Builder:
             if shape == "t":
                 elem = _table(content, style, pid)
                 self.next_id += 2
+                self.tables.add(pid)
             else:
                 elem = _paragraph(content, style, pid)
                 self.next_id += 1
@@ -522,12 +524,37 @@ def _new_document(content: Content, builder: _Builder, out: Path) -> list[str]:
     return ["Contents/section0.xml"]
 
 
+def _table_entries(table: SheetTable, section: int, paragraph: int) -> list[dict[str, Any]]:
+    """표의 숫자 칸마다 문서 위치(구역·문단·행·열)와 원본 셀 한 칸의 출처를 만든다."""
+    entries: list[dict[str, Any]] = []
+    for r, row in enumerate(table.values):
+        for c, value in enumerate(row):
+            if r == 0 or isinstance(value, bool) or not isinstance(value, int | float):
+                continue
+            address = f"{column_letter(table.first_col + c)}{table.first_row + r}"
+            entries.append(
+                {
+                    "value": value,
+                    "kind": "table",
+                    "location": {"section": section, "paragraph": paragraph, "row": r, "col": c},
+                    "source": {
+                        "file": table.file,
+                        "sheet": table.sheet,
+                        "aggregation": "cell",
+                        "range": address,
+                    },
+                }
+            )
+    return entries
+
+
 def _numbers(
     out: Path,
     sections: list[str],
     builder: _Builder,
     sources: Sources,
     totals: dict[str, str],
+    table: SheetTable,
 ) -> list[dict[str, Any]]:
     """저장한 hwpx에서 요약 줄 문단 번호를 찾아 출처 항목을 문서 순서대로 만든다."""
     entries: list[dict[str, Any]] = []
@@ -535,7 +562,10 @@ def _numbers(
         for number, name in enumerate(sorted(sections), start=1):
             root = ET.fromstring(z.read(name))
             for paragraph, p in enumerate(root.findall(f"{_HP}p"), start=1):
-                group = builder.summary.get(int(p.get("id", "-1")))
+                pid = int(p.get("id", "-1"))
+                if pid in builder.tables:
+                    entries.extend(_table_entries(table, number, paragraph))
+                group = builder.summary.get(pid)
                 if group is None:
                     continue
                 text = totals[group.name]
@@ -615,7 +645,7 @@ def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
             else:
                 sections = _new_document(content, builder, built)
             sources = Sources(table, args["group_by"], args["value"])
-            numbers = _numbers(built, sections, builder, sources, totals)
+            numbers = _numbers(built, sections, builder, sources, totals, table)
         except (zipfile.BadZipFile, ET.ParseError, KeyError) as exc:
             raise ReportError("build", f"hwpx를 만들지 못했다: {exc}") from exc
         prov = provenance_path(built)

@@ -45,7 +45,9 @@ def test_same_input_gives_same_bytes(tmp_path: Path) -> None:
 def test_provenance_location_is_paragraph_number(tmp_path: Path) -> None:
     _, out = _make(tmp_path, sentences=["a"])
     numbers = json.loads(out.with_name("r.hwpx.provenance.json").read_text("utf-8"))["numbers"]
-    assert [n["location"]["paragraph"] for n in numbers] == [3, 4]
+    summary = [n for n in numbers if n["kind"] == "summary"]
+    assert [n["location"]["paragraph"] for n in summary] == [3, 4]
+    assert {n["location"]["paragraph"] for n in numbers if n["kind"] == "table"} == {5}
     assert numbers[0]["source"]["aggregation"] == "sumif"
     assert numbers[0]["source"]["criteria"] == "가"
 
