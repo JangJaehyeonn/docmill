@@ -345,7 +345,7 @@ def execute_recipe(
         raise RecipeError("output", "레시피가 산출물을 만들지 않았다")
     verify_outputs(steps, variables, produced[-1])
     path = _deliver(produced[-1], out_dir, recipe) if out_dir else produced[-1]
-    if out_dir:
+    if out_dir and len(produced) > 1:  # single-output recipes deliver only the final file
         for item in produced:
             shutil.copyfile(item, Path(out_dir) / Path(item).name)
     return {
