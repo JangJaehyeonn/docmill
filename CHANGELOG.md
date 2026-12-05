@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.2.0](https://github.com/JangJaehyeonn/docmill/compare/v0.1.0...v0.2.0) (2026-12-05)
+
+
+### Features
+
+* **FR-51:** 작업 폴더 파일 삭제(휴지통·되돌리기) ([#175](https://github.com/JangJaehyeonn/docmill/issues/175)) ([579edbc](https://github.com/JangJaehyeonn/docmill/commit/579edbc4dc59c9db1cf55c26b3b91529aef646b6))
+* **FR-52:** 영어 문서 번역·정리 (extract_segments·apply_translation·make_translation_notes) ([#184](https://github.com/JangJaehyeonn/docmill/issues/184)) ([8f6b4ca](https://github.com/JangJaehyeonn/docmill/commit/8f6b4cad9884a215921d831f364cfecf7deaa208))
+* **FR-53:** consolidate_workbooks 부서 파일 취합 ([#182](https://github.com/JangJaehyeonn/docmill/issues/182)) ([1b764bc](https://github.com/JangJaehyeonn/docmill/commit/1b764bcee8c2044362a3ab2b5bbbee0a461c2699))
+* **FR-54:** compare_periods 기간 비교 분석 ([#187](https://github.com/JangJaehyeonn/docmill/issues/187)) ([e4e9180](https://github.com/JangJaehyeonn/docmill/commit/e4e9180033556666ae7e61157448f882a8413797))
+* **FR-55:** make_hwpx_report 한글 보고서 생성 ([#188](https://github.com/JangJaehyeonn/docmill/issues/188)) ([7e87796](https://github.com/JangJaehyeonn/docmill/commit/7e87796a1c2838102f85e4594d28a4fb58f65c8a))
+* **FR-56:** 원본 하나로 보고서·발표자료 함께 갱신 ([#189](https://github.com/JangJaehyeonn/docmill/issues/189)) ([46ff6cf](https://github.com/JangJaehyeonn/docmill/commit/46ff6cf98de48790f7b7647d03e5586c44ba3173))
+* **FR-57:** 월간 실적 보고 레시피 ([#190](https://github.com/JangJaehyeonn/docmill/issues/190)) ([3af63d2](https://github.com/JangJaehyeonn/docmill/commit/3af63d2f78ff9b01e101009171053581e5058084))
+* studio 화면 디자인 정리 ([#170](https://github.com/JangJaehyeonn/docmill/issues/170)) ([2fddb54](https://github.com/JangJaehyeonn/docmill/commit/2fddb5472c60ac8423255fe13faa355b0bda8ec0)), closes [#169](https://github.com/JangJaehyeonn/docmill/issues/169)
+
+
+### Bug Fixes
+
+* **FR-46:** 편집 없는 저장의 30초 대기 줄이기·편집기 이름 창 없애기 ([#167](https://github.com/JangJaehyeonn/docmill/issues/167)) ([79b0b39](https://github.com/JangJaehyeonn/docmill/commit/79b0b394d672f61e3105e98f28c3059f3f7eb23d))
+
+
+### Documentation
+
+* Phase 10 요구사항(파일 삭제·영어 문서 번역)과 인수 테스트 추가 ([#174](https://github.com/JangJaehyeonn/docmill/issues/174)) ([98c8d0f](https://github.com/JangJaehyeonn/docmill/commit/98c8d0fcb93560b32df00b67a4edefc27fec8b2e)), closes [#171](https://github.com/JangJaehyeonn/docmill/issues/171) [#172](https://github.com/JangJaehyeonn/docmill/issues/172)
+* Phase 11 요구사항(월간 실적 보고 한 번에)과 인수 테스트 추가 ([#181](https://github.com/JangJaehyeonn/docmill/issues/181)) ([770b2e8](https://github.com/JangJaehyeonn/docmill/commit/770b2e847fe53e45fe580154db833b5d7737bfcf)), closes [#176](https://github.com/JangJaehyeonn/docmill/issues/176) [#177](https://github.com/JangJaehyeonn/docmill/issues/177) [#178](https://github.com/JangJaehyeonn/docmill/issues/178) [#179](https://github.com/JangJaehyeonn/docmill/issues/179) [#180](https://github.com/JangJaehyeonn/docmill/issues/180)
+
 ## 0.1.0 (2026-11-30)
 
 
