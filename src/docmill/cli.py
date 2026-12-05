@@ -258,6 +258,8 @@ _MAP_OPTION = typer.Option(
     None, "--map", help="바뀐 열 이름을 원래 열로 대응합니다 (새 열=원래 열, 여러 번 가능)"
 )
 
+_SET_OPTION = typer.Option(None, "--set", help="추가 변수 값 (이름=경로, 여러 번 가능)")
+
 
 @app.command()
 def run(
@@ -265,6 +267,7 @@ def run(
     input_path: str = typer.Option(..., "--input", help="레시피에 넣을 입력 파일 경로"),
     out: str | None = typer.Option(None, "--out", help="결과를 저장할 폴더"),
     column_map: list[str] | None = _MAP_OPTION,
+    variables: list[str] | None = _SET_OPTION,
 ) -> None:
     """레시피를 AI 없이 실행합니다. 성공하면 결과 파일 경로를 출력하고 종료 코드 0을 돌려줍니다.
 
@@ -282,8 +285,16 @@ def run(
     except SchemaError as exc:
         typer.echo(f"실패(map): {exc}", err=True)
         raise typer.Exit(code=2) from exc
+    extra: dict[str, str] = {}
+    for item in variables or []:
+        name, sep, path = item.partition("=")
+        if not sep or not name.strip() or not path:
+            typer.echo(f"실패(set): 이름=경로 형식이어야 한다: {item!r}", err=True)
+            raise typer.Exit(code=2)
+        extra[name.strip()] = path
     with using_column_map(mapping):
-        result = json.loads(logged(run_recipe, ai_used=False)(recipe, input_path, out))
+        run = logged(run_recipe, ai_used=False)
+        result = json.loads(run(recipe, input_path, out, extra or None))
     ok = "error" not in result
     summary = {"recipe": recipe, "status": "success" if ok else "failure"}
     summary.update({"path": result["path"]} if ok else {"error": str(result["error"])})

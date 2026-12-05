@@ -208,3 +208,47 @@ def test_preflight_includes_verify_numbers_columns(
     out = json.loads(run_recipe("r", str(src), str(tmp_path / "out")))
     assert out["step"] == "preflight" and "'이익'" in out["error"]
     assert called == [] and not (tmp_path / "out").exists()
+
+
+def test_check_variables_reports_missing_names() -> None:
+    from docmill.runner import MissingVariablesError, check_variables
+
+    steps = [{"tool": "compare_periods", "args": {"current": "$step1", "previous": "$previous"}}]
+    with pytest.raises(MissingVariablesError) as info:
+        check_variables(steps, {"input"})
+    assert info.value.missing == ["previous"]
+    check_variables(steps, {"input", "previous"})
+
+
+def test_sentences_with_dollar_prefix_are_literal() -> None:
+    from docmill.runner import bind_args, check_variables
+
+    args = {"sentences": ["$50 up"], "source": "$input"}
+    check_variables([{"tool": "make_hwpx_report", "args": args}], {"input"})
+    bound = bind_args(args, {"$input": "/w/a.xlsx"}, "1")
+    assert bound["sentences"] == ["$50 up"]
+    assert bound["source"] == "/w/a.xlsx"
+
+
+def test_expected_values_with_dollar_prefix_are_literal() -> None:
+    from docmill.runner import check_variables
+
+    args = {"expected": ["$VIP", "B"], "sources": ["$input", "$input2"]}
+    check_variables([{"tool": "consolidate_workbooks", "args": args}], {"input", "input2"})
+    bound = bind_args(
+        args, {"$input": "/w/a.xlsx", "$input2": "/w/b.xlsx"}, "1", "consolidate_workbooks"
+    )
+    assert bound["expected"] == ["$VIP", "B"]
+    assert bound["sources"] == ["/w/a.xlsx", "/w/b.xlsx"]
+
+
+def test_template_is_variable_only_for_hwpx_report() -> None:
+    from docmill.runner import MissingVariablesError, check_variables
+
+    hwpx = [{"tool": "make_hwpx_report", "args": {"template": "$input2"}}]
+    with pytest.raises(MissingVariablesError):
+        check_variables(hwpx, {"input"})
+    theme = {"template": "$theme", "input": "$input"}
+    check_variables([{"tool": "apply_template", "args": theme}], {"input"})
+    bound = bind_args(theme, {"$input": "/w/a.pptx"}, "1", "apply_template")
+    assert bound == {"template": "$theme", "input": "/w/a.pptx"}

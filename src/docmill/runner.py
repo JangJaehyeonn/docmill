@@ -24,8 +24,18 @@ from docmill.inputschema import (
     suggest_mapping,
     using_column_map,
 )
-from docmill.recipes import RECIPE_TOOLS, RecipeError, recipes_dir
-from docmill.runlog import current_run_id, new_run_id, reset_current_step, set_current_step
+from docmill.recipes import RECIPE_TOOLS, RecipeError, is_input_arg, recipes_dir
+from docmill.runlog import (
+    current_run_id,
+    get_home,
+    new_run_id,
+    output_stem,
+    reset_current_step,
+    set_current_step,
+)
+from docmill.tools.consolidate import consolidate_workbooks
+from docmill.tools.hwpx_report import make_hwpx_report
+from docmill.tools.periods import compare_periods
 from docmill.tools.report import _read_sheet, excel_to_report_ppt
 from docmill.tools.tasks import doc_to_task_table
 from docmill.tools.template import apply_template
@@ -37,8 +47,56 @@ RUNNERS: dict[str, Callable[..., str]] = {
     "doc_to_task_table": doc_to_task_table,
     "apply_template": apply_template,
     "verify_numbers": verify_numbers,
+    "consolidate_workbooks": consolidate_workbooks,
+    "compare_periods": compare_periods,
+    "make_hwpx_report": make_hwpx_report,
 }
 assert set(RUNNERS) == RECIPE_TOOLS
+# Tools whose result path (`out` argument) is chosen at run time -> file suffix.
+OUT_SUFFIX = {
+    "consolidate_workbooks": ".xlsx",
+    "compare_periods": ".xlsx",
+    "make_hwpx_report": ".hwpx",
+}
+
+
+class MissingVariablesError(RecipeError):
+    """`$변수`에 넣을 값이 없어 실행하지 않았을 때 발생한다. `missing`은 빠진 변수 이름들."""
+
+    def __init__(self, missing: list[str], step: str = "variables") -> None:
+        names = ", ".join(f"${name}" for name in missing)
+        super().__init__(step, f"레시피에 필요한 변수 값이 없다: {names}")
+        self.missing = missing
+
+
+def _variable_names(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value[1:]] if value.startswith("$") else []
+    if isinstance(value, list):
+        return [n for v in value for n in _variable_names(v)]
+    return []
+
+
+def check_variables(steps: list[dict[str, Any]], provided: set[str]) -> None:
+    """입력 파일 인자의 변수(`$stepN` 제외) 중 값이 없는 것이 있으면 `MissingVariablesError`를 낸다.
+
+    입력 파일 인자가 아닌 값(문장, 기대 값 목록 등)의 `$`는 글자 그대로이므로 검사하지 않는다.
+    """
+    missing: list[str] = []
+    first = ""
+    for index, step in enumerate(steps, start=1):
+        args = step.get("args", {})
+        tool = str(step.get("tool", ""))
+        for key in sorted(args):
+            if not is_input_arg(tool, key):
+                continue
+            for name in _variable_names(args[key]):
+                if re.fullmatch(r"step\d+", name) or name in provided or name in missing:
+                    continue
+                missing.append(name)
+                first = first or f"{index}:{step.get('tool')}"
+    if missing:
+        raise MissingVariablesError(missing, first)
 
 
 def load_recipe(recipe: str) -> list[dict[str, Any]]:
@@ -62,18 +120,31 @@ def load_recipe_document(recipe: str) -> dict[str, Any]:
     return dict(data)
 
 
-def bind_args(args: dict[str, Any], variables: dict[str, str], step: str) -> dict[str, Any]:
-    """인자 값이 `$변수`이면 바인딩된 값으로 바꾼다.
+def _bind_one(value: Any, variables: dict[str, str], step: str) -> Any:
+    if isinstance(value, str) and value.startswith("$"):
+        if value not in variables:
+            raise RecipeError(step, f"변수 {value}에 넣을 값이 없다")
+        return variables[value]
+    return value
+
+
+def bind_args(
+    args: dict[str, Any], variables: dict[str, str], step: str, tool: str = ""
+) -> dict[str, Any]:
+    """`tool`의 입력 파일 인자 값이 `$변수`이면 바인딩된 값으로 바꾼다.
 
     `$input`은 입력 파일, `$stepN`은 N번째 단계 산출물이다. 알 수 없는 변수는 `RecipeError`.
+    입력 파일 인자가 아닌 값(문장, 기대 값 목록 등)은 `$`로 시작해도 그대로 둔다.
     """
     bound: dict[str, Any] = {}
     for key in sorted(args):
         value = args[key]
-        if isinstance(value, str) and value.startswith("$"):
-            if value not in variables:
-                raise RecipeError(step, f"변수 {value}에 넣을 값이 없다")
-            value = variables[value]
+        if not is_input_arg(tool, key):
+            pass
+        elif isinstance(value, list):
+            value = [_bind_one(v, variables, step) for v in value]
+        else:
+            value = _bind_one(value, variables, step)
         bound[key] = value
     return bound
 
@@ -84,8 +155,13 @@ def _run_step(index: int, step: dict[str, Any], variables: dict[str, str]) -> di
     runner = RUNNERS.get(tool) if isinstance(tool, str) else None
     if runner is None:
         raise RecipeError(label, f"실행할 수 없는 도구다: {tool!r}")
-    args = bind_args(step.get("args", {}), variables, label)
+    args = bind_args(step.get("args", {}), variables, label, str(tool))
+    suffix = OUT_SUFFIX.get(tool) if isinstance(tool, str) else None
     token = set_current_step(index)  # unique output name per step within one run
+    if suffix is not None:  # result path lives in the run's own output folder
+        folder = get_home() / "outputs"
+        folder.mkdir(parents=True, exist_ok=True)
+        args["out"] = str(folder / f"{output_stem(current_run_id() or new_run_id())}{suffix}")
     try:
         data = json.loads(runner(**args))
     except TypeError as exc:
@@ -95,6 +171,8 @@ def _run_step(index: int, step: dict[str, Any], variables: dict[str, str]) -> di
     if not isinstance(data, dict) or "error" in data:
         message = data.get("error", "알 수 없는 결과") if isinstance(data, dict) else str(data)
         raise RecipeError(f"{label}({data.get('step', '?')})", str(message))
+    if "path" not in data and isinstance(data.get("output"), str):
+        data["path"] = data["output"]
     return data
 
 
@@ -220,7 +298,9 @@ def verify_outputs(steps: list[dict[str, Any]], variables: dict[str, str], docum
     )
     report_step = _report_origin(steps, produced_by)
     for index, step in [report_step] if report_step else []:
-        args = bind_args(step.get("args", {}), variables, f"{index}:excel_to_report_ppt")
+        args = bind_args(
+            step.get("args", {}), variables, f"{index}:excel_to_report_ppt", "excel_to_report_ppt"
+        )
         if not all(isinstance(args.get(k), str) for k in ("input", "group_by", "value")):
             continue  # nothing to compare against
         data = json.loads(verify_numbers(document, args["input"], args["group_by"], args["value"]))
@@ -256,13 +336,17 @@ def _deliver(path: str, out_dir: str, recipe: str) -> str:
     return str(target)
 
 
-def execute_recipe(recipe: str, input: str, out_dir: str | None) -> dict[str, Any]:
+def execute_recipe(
+    recipe: str, input: str, out_dir: str | None, inputs: dict[str, str] | None = None
+) -> dict[str, Any]:
     """레시피 단계를 순서대로 실행하고 마지막 산출물 path와 단계별 결과를 돌려준다."""
     document = load_recipe_document(recipe)
     steps: list[dict[str, Any]] = document["steps"]
+    extra = {f"${name}": str(path) for name, path in sorted((inputs or {}).items())}
+    check_variables(steps, {"input", *(inputs or {})})
     if not check_input_schema(steps, document.get("input_schema"), input):
         preflight(steps, input)
-    variables = {"$input": input}
+    variables = {**extra, "$input": input}
     results: list[dict[str, Any]] = []
     for index, step in enumerate(steps, start=1):
         result = _run_step(index, step, variables)
@@ -274,27 +358,43 @@ def execute_recipe(recipe: str, input: str, out_dir: str | None) -> dict[str, An
         raise RecipeError("output", "레시피가 산출물을 만들지 않았다")
     verify_outputs(steps, variables, produced[-1])
     path = _deliver(produced[-1], out_dir, recipe) if out_dir else produced[-1]
+    if out_dir and len(produced) > 1:  # single-output recipes deliver only the final file
+        for item in produced:
+            copy_target = Path(out_dir) / Path(item).name
+            if not (copy_target.exists() and copy_target.samefile(item)):
+                shutil.copyfile(item, copy_target)
     return {
         "recipe": recipe,
         "path": path,
+        "outputs": produced,
         "steps": [{"tool": s.get("tool"), "ok": True} for s in steps],
         "summary": results[-1].get("summary", ""),
         "ai_used": False,
     }
 
 
-def run_recipe(recipe: str, input: str, out_dir: str | None = None) -> str:
+def run_recipe(
+    recipe: str,
+    input: str,
+    out_dir: str | None = None,
+    inputs: dict[str, str] | None = None,
+) -> str:
     """저장된 레시피를 새 입력 파일로 AI 없이 순서대로 실행한다.
 
     recipe는 save_recipe로 저장한 이름, input은 레시피의 `$input`에 넣을 파일 경로, out_dir은
-    결과를 복사할 폴더(선택)다. 결과는 JSON 문자열(path·steps·summary·run_id)이며, 실패하면
+    결과를 복사할 폴더(선택)다. inputs({이름: 경로})는 `$previous` 같은 추가 변수 값이다. 값이
+    없는 변수가 있으면 실행하지 않고 빠진 이름(missing)을 돌려준다. 결과는 JSON 문자열
+    (path·outputs(단계별 결과 파일 경로, 순서대로)·steps·summary·run_id)이며, 실패하면
     error와 실패한 단계(step)를 담는다. 입력 엑셀의 열 이름이 레시피 저장 때와 달라 실행하지
     않았으면 빠진 열(missing)과 열 매핑 제안(suggestions: changed·original·reason)도 담는다.
     """
     run_id = current_run_id() or new_run_id()
     result: dict[str, Any]
     try:
-        result = execute_recipe(recipe, input, out_dir)
+        extra = (inputs,) if inputs else ()
+        result = execute_recipe(recipe, input, out_dir, *extra)
+    except MissingVariablesError as exc:
+        result = {"error": exc.message, "step": exc.step, "missing": exc.missing}
     except InputChangedError as exc:
         result = {
             "error": exc.message,
