@@ -7,6 +7,7 @@ FR-61 에이전트에서만 쓰며, 업무 도구의 결정적 결과에는 쓰�
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import logging
@@ -44,7 +45,7 @@ def _record(model: str, status: str, detail: str, tokens: tuple[int, int], ms: i
     summary = f"model={model}, input_tokens={tokens[0]}, output_tokens={tokens[1]}"
     try:
         runlog.record_run(
-            run_id=runlog.current_run_id() or runlog.new_run_id(),
+            run_id=runlog.new_run_id(),
             tool="llm_call",
             args_summary=summary,
             result=detail,
@@ -78,19 +79,31 @@ def _fake(prompt: str) -> tuple[str, int, int]:
     return text, _count(prompt), _count(text)
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """오프라인 모드에서 리디렉션을 따라가지 않는다 (외부 주소 우회 방지)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def _ollama(model: str, prompt: str) -> tuple[str, int, int]:
     base = (os.environ.get("DOCMILL_OLLAMA_URL") or DEFAULT_OLLAMA_URL).rstrip("/")
-    host = urlparse(base).hostname or ""
-    if os.environ.get("DOCMILL_OFFLINE") == "1" and not _is_local_host(host):
-        raise LLMError(f"오프라인 모드에서 외부 주소로 보낼 수 없어 차단했습니다: {base}")
-    body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
-    req = urllib.request.Request(
-        f"{base}/api/generate", data=body, headers={"Content-Type": "application/json"}
-    )
+    offline = os.environ.get("DOCMILL_OFFLINE") == "1"
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_SECONDS) as resp:
+        host = urlparse(base).hostname or ""
+        if offline and not _is_local_host(host):
+            raise LLMError(f"오프라인 모드에서 외부 주소로 보낼 수 없어 차단했습니다: {base}")
+        body = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/api/generate", data=body, headers={"Content-Type": "application/json"}
+        )
+        opener = urllib.request.build_opener(_NoRedirect) if offline else None
+        open_fn = opener.open if opener else urllib.request.urlopen
+        with open_fn(req, timeout=TIMEOUT_SECONDS) as resp:
             data: Any = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, OSError, ValueError) as exc:
+    except LLMError:
+        raise
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
         raise LLMError(f"Ollama에 연결하지 못했습니다: {base} ({exc})") from exc
     if not isinstance(data, dict) or not isinstance(data.get("response"), str):
         raise LLMError(f"Ollama 응답 형식이 올바르지 않습니다: {base}")
