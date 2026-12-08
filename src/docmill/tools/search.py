@@ -121,10 +121,34 @@ class Outcome:
     skipped: list[dict[str, str]] = field(default_factory=list)
 
 
+def _read_snapshot(root: Path, path: Path) -> bytes:
+    """작업 폴더 안의 실제 파일 바이트를 한 번 읽는다 (발견 뒤 링크로 바뀐 경로는 거절).
+
+    마지막 요소가 링크면 열지 않고(O_NOFOLLOW), 연 핸들과 읽은 뒤 다시 푼 경로가
+    같은 파일이며 작업 폴더 안인지 확인한다.
+    """
+    real = path.resolve()
+    if not _inside(real, root):
+        raise OSError(OUTSIDE_LINK)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(real, flags)
+    with os.fdopen(fd, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        data = handle.read()
+    again = path.resolve()
+    if not _inside(again, root) or not os.path.samestat(opened, again.stat()):
+        raise OSError(OUTSIDE_LINK)
+    return data
+
+
 def _index_file(
-    store: IndexStore, workspace: str, rel: str, path: Path, embedder: Embedder
+    store: IndexStore,
+    workspace: str,
+    rel: str,
+    path: Path,
+    data: bytes,
+    embedder: Embedder,
 ) -> None:
-    data = path.read_bytes()
     file_hash = hashlib.sha256(data).hexdigest()
     chunks = document_chunks(path, data)
     vectors = _embed(embedder, chunks)
@@ -136,14 +160,6 @@ def _index_file(
     )
 
 
-def _file_hash(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def sync_index(store: IndexStore, root: Path, embedder: Embedder) -> Outcome:
     """작업 폴더와 저장소를 맞춘다: 바뀐 파일만 다시 색인하고 사라진 파일은 지운다."""
     workspace = str(root)
@@ -153,11 +169,12 @@ def sync_index(store: IndexStore, root: Path, embedder: Embedder) -> Outcome:
     kept: set[str] = set()
     for rel, path in scan.files.items():
         try:
-            state = FileState(_file_hash(path), embedder.name)
+            data = _read_snapshot(root, path)
+            state = FileState(hashlib.sha256(data).hexdigest(), embedder.name)
             if previous.get(rel) == state:
                 kept.add(rel)
                 continue
-            _index_file(store, workspace, rel, path, embedder)
+            _index_file(store, workspace, rel, path, data, embedder)
         except (ChunkError, OSError) as exc:
             outcome.skipped.append({"path": rel, "reason": str(exc)})
             continue

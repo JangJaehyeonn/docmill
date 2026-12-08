@@ -13,7 +13,9 @@
 from __future__ import annotations
 
 import io
+import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -176,6 +178,14 @@ def hwp_chunks(path: Path) -> list[Chunk]:
     return _prose_chunks(lines, hwp_targets(path, lines))
 
 
+def _snapshot_chunks(path: Path, data: bytes, reader: Callable[[Path], list[Chunk]]) -> list[Chunk]:
+    """data를 작업별 임시 파일에 고정해 읽는다 (원본 경로를 다시 열지 않는다)."""
+    with tempfile.TemporaryDirectory(prefix="docmill-index-") as tmp:
+        snapshot = Path(tmp) / f"snapshot{path.suffix.lower()}"
+        snapshot.write_bytes(data)
+        return reader(snapshot)
+
+
 def document_chunks(path: Path, data: bytes) -> list[Chunk]:
     """문서 하나를 형식에 맞게 청크로 나눈다. 읽지 못하면 ChunkError.
 
@@ -188,9 +198,9 @@ def document_chunks(path: Path, data: bytes) -> list[Chunk]:
         if suffix == ".pptx":
             return pptx_chunks(data)
         if suffix == ".docx":
-            return docx_chunks(path)
+            return _snapshot_chunks(path, data, docx_chunks)
         if is_hwp(path):
-            return hwp_chunks(path)
+            return _snapshot_chunks(path, data, hwp_chunks)
     except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError, ValueError) as exc:
         raise ChunkError(f"문서를 읽지 못했습니다: {exc}") from exc
     raise ChunkError(f"지원하지 않는 형식입니다: {suffix}")
