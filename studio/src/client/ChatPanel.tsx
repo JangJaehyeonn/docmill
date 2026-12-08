@@ -9,6 +9,7 @@ import {
   type SaveResult,
   sendChat,
   setPreviewStatus,
+  sourceRef,
   type ChatEvent,
   type ChatItem,
   isCompareTool,
@@ -16,6 +17,7 @@ import {
   TRANSLATE_SAVE_FAILED,
   type VersionComparison,
 } from "./chat";
+import type { SentenceRef } from "./sentences";
 
 /** 버전 비교 결과(종류·위치·이전 값·새 값)를 표로 보여준다. */
 function ComparisonTable(props: { comparison: VersionComparison }) {
@@ -62,6 +64,8 @@ export function ChatPanel(props: {
   active: string | null;
   onPaths: (paths: string[]) => void;
   onSave: (path: string) => Promise<SaveResult>;
+  /** 답의 출처를 누르면 원본 탭을 열고 근거 위치를 강조한다. */
+  onSource: (ref: SentenceRef) => void;
 }) {
   const [items, setItems] = useState<ChatItem[]>([]);
   const [text, setText] = useState("");
@@ -196,6 +200,25 @@ export function ChatPanel(props: {
           it.kind === "user" ? (
             <div key={it.id} data-role="user" className="bubble user">
               {it.text}
+            </div>
+          ) : it.kind === "sources" ? (
+            <div key={it.id} data-role="sources" className="tool-card">
+              <strong>출처</strong>
+              <ul>
+                {it.sources.map((s, i) => (
+                  <li key={`${i}:${s.path}:${s.label}`}>
+                    <button
+                      type="button"
+                      className="ghost"
+                      data-role="source-link"
+                      title={s.excerpt}
+                      onClick={() => props.onSource(sourceRef(s))}
+                    >
+                      {s.path} ({s.label})
+                    </button>
+                  </li>
+                ))}
+              </ul>
             </div>
           ) : it.kind === "tool" ? (
             <details key={it.id} data-role="tool-card" className="tool-card">

@@ -567,6 +567,18 @@ async function chat(
         if (!(await unmaskFile(path.join(root, ...r.split("/")), table))) failed.push(r);
       }
       e = { ...e, paths: rel.filter((r) => !failed.includes(r)) };
+    } else if (e.type === "sources") {
+      // 답의 출처는 작업 폴더 안의 문서만 남기고 작업 폴더 기준 경로로 맞춘다 (FR-61).
+      const kept = [];
+      for (const s of e.sources) {
+        try {
+          kept.push({ ...s, path: await resolveInWorkspace(root, s.path) });
+        } catch {
+          // 작업 폴더 밖·없는 문서는 출처 링크로 보이지 않는다.
+        }
+      }
+      if (kept.length === 0) return;
+      e = { ...e, sources: kept };
     }
     if (failed.length > 0 && !res.writableEnded) {
       const message = `개인정보 자리표를 되돌리지 못한 문서가 있어요: ${failed.join(", ")}`;

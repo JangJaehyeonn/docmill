@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { hwpTarget, sourceLabel, type HwpTarget } from "./sentences.js";
 
 /** 에이전트가 이 시간 안에 끝나지 않으면 실패로 처리한다. */
 export const AGENT_TIMEOUT_MS = 120_000;
@@ -17,9 +18,22 @@ export interface ChatRequest {
   settingsLines?: string[];
 }
 
+/** 답의 근거 출처 하나 (FR-61 `docmill agent` result 이벤트의 `sources` 항목). */
+export interface ChatSource {
+  /** 작업 폴더 기준 원본 경로. */
+  path: string;
+  /** 근거 위치 문구 (예: `2~3번째 문단`, `시트!A1:B3`). */
+  label: string;
+  /** 근거 본문 발췌. */
+  excerpt: string;
+  /** 한글 원본이면 편집기에서 바로 이동할 본문 문단. */
+  target: HwpTarget | null;
+}
+
 /** 클라이언트로 흘려보내는 채팅 이벤트. */
 export type ChatEvent =
   | { type: "tool"; id: string; name: string; input: unknown }
+  | { type: "sources"; sources: ChatSource[] }
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
   | { type: "assistant"; text: string }
@@ -95,13 +109,40 @@ function resultText(content: unknown): string {
     .join("");
 }
 
+/** result 이벤트의 `sources`에서 형식이 맞는 출처만 꺼낸다 (작업 폴더 밖 경로는 뺀다). */
+export function parseSources(value: unknown): ChatSource[] {
+  if (!Array.isArray(value)) return [];
+  const out: ChatSource[] = [];
+  for (const raw of value as unknown[]) {
+    if (typeof raw !== "object" || raw === null) continue;
+    const item = raw as Record<string, unknown>;
+    const file = item.path;
+    if (typeof file !== "string" || file === "" || path.isAbsolute(file) || file.split(/[\\/]/).includes("..")) {
+      continue;
+    }
+    const location =
+      typeof item.location === "object" && item.location !== null ? (item.location as Record<string, unknown>) : {};
+    out.push({
+      path: file.replace(/\\/g, "/"),
+      label: typeof item.label === "string" && item.label !== "" ? item.label : sourceLabel(location),
+      excerpt: typeof item.excerpt === "string" ? item.excerpt : "",
+      target: hwpTarget(location),
+    });
+  }
+  return out;
+}
+
 /** stream-json 한 줄을 채팅 이벤트 목록으로 바꾼다. 알 수 없는 줄은 무시한다. */
 export function parseLine(line: string): ChatEvent[] {
-  let obj: { type?: string; message?: { content?: unknown } };
+  let obj: { type?: string; message?: { content?: unknown }; sources?: unknown };
   try {
     obj = JSON.parse(line) as typeof obj;
   } catch {
     return [];
+  }
+  if (obj?.type === "result") {
+    const sources = parseSources(obj.sources);
+    return sources.length > 0 ? [{ type: "sources", sources }] : [];
   }
   const content = obj?.message?.content;
   if (!Array.isArray(content)) return [];
