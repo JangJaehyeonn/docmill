@@ -851,3 +851,116 @@ acceptance = [
   "run_recipe로 만든 hwpx·pptx를 `verify_numbers`(source=그 실행의 비교 결과, 구분·당월)로 검사하면 불일치가 없다",
   "`$previous`를 주지 않으면 실행하지 않고 빠진 변수 이름을 돌려준다",
 ]
+
+# ── Phase 12: 사내 설치형 근거 검색·로컬 에이전트 ──
+# 회사 문서를 밖으로 내보내지 않고(온프레미스) 검색·답변하는 기능.
+# 업무 도구(색인·검색)는 결정적으로 유지하고, LLM은 FR-60 클라이언트와 FR-61 에이전트에서만 쓴다.
+
+[[requirement]]
+id = "FR-58"
+title = "작업 폴더 문서 색인 (index_workspace)"
+area = "검색"
+priority = "필수"
+phase = 12
+model = "opus"
+detail = "도구 `index_workspace(workspace)`가 작업 폴더의 xlsx·pptx·docx·hwp·hwpx 본문을 청크로 나눠 임베딩과 함께 저장한다. 청크 단위는 엑셀은 표의 행 묶음, PPT는 슬라이드, 워드·한글은 문단 묶음이며, 청크마다 파일 경로·위치(시트와 셀 범위, 슬라이드 번호, 문단 번호)·파일 해시를 남긴다. 파일 해시가 그대로면 다시 색인하지 않는다. 저장소는 기본 SQLite(sqlite-vec)이고 `DOCMILL_DATABASE_URL`이 postgres 주소면 PostgreSQL+pgvector를 쓴다. 임베더는 `DOCMILL_EMBEDDER`로 고른다: `ollama:<모델>`(기본 `ollama:bge-m3`, 로컬 실행)과 테스트용 `hash`(같은 글이면 같은 벡터를 내는 결정적 임베더). 작업 폴더 밖 파일(심볼릭 링크 포함)은 읽지 않는다. 저장소·임베더 선택 이유는 ADR로 남긴다."
+depends = ["FR-26"]
+acceptance = [
+  "xlsx·pptx·docx가 하나씩 있는 폴더에 `index_workspace`를 부르면 결과 `files`가 3이고 `chunks`가 0보다 크며, 모든 청크에 파일 경로와 위치 정보가 있다",
+  "아무 파일도 바꾸지 않고 다시 부르면 `reindexed`가 0이다",
+  "파일 하나를 고친 뒤 부르면 그 파일만 `reindexed`에 나온다",
+  "`DOCMILL_EMBEDDER=hash`로 같은 폴더를 두 번 새로 색인하면 청크 ID와 벡터가 같다",
+  "작업 폴더 밖을 가리키는 심볼릭 링크는 색인하지 않고 `skipped`에 이유와 함께 나온다",
+]
+
+[[requirement]]
+id = "FR-59"
+title = "근거 검색 (search_docs)"
+area = "검색"
+priority = "필수"
+phase = 12
+detail = "도구 `search_docs(query, workspace, top_k=5, folders=None)`가 키워드 검색(BM25)과 벡터 검색을 함께 돌리고 RRF(순위 합치기)로 섞어 상위 청크를 돌려준다. 결과마다 본문 발췌·파일 경로·위치·점수를 담고, 위치는 FR-47 문장 출처와 같은 형식이라 studio에서 누르면 원본의 그 위치를 연다. 같은 입력이면 같은 순서를 낸다(점수가 같으면 파일 경로·위치 순). `folders`를 주면 그 하위 폴더 안에서만 찾는다. 색인이 없거나 오래됐으면 검색하지 않고 `index_workspace`를 먼저 부르라는 안내를 돌려준다."
+depends = ["FR-58", "FR-47"]
+acceptance = [
+  "휴가 규정 docx와 주간 보고 pptx 3개가 있는 폴더에서 '연차는 며칠까지 쓸 수 있나'를 검색하면 1위가 휴가 규정 문서의 해당 문단이고 문단 번호가 있다",
+  "제품 코드 'A-1023'처럼 의미보다 글자가 중요한 질문도 그 코드가 든 엑셀 행이 1위다",
+  "같은 질문을 두 번 검색하면 결과 순서와 점수가 같다",
+  "`folders=[\"인사\"]`로 검색하면 다른 폴더 문서가 결과에 없다",
+  "색인하지 않은 폴더를 검색하면 결과 대신 `index_workspace`를 먼저 부르라는 안내가 온다",
+]
+
+[[requirement]]
+id = "FR-60"
+title = "로컬 LLM 연결 (외부 전송 없음)"
+area = "에이전트"
+priority = "필수"
+phase = 12
+detail = "docmill 안에서 LLM을 부를 때는 공통 클라이언트 하나만 쓴다. `DOCMILL_LLM`으로 모델을 고르고(`ollama:<모델>`, 주소는 `DOCMILL_OLLAMA_URL`, 기본 `http://127.0.0.1:11434`), 테스트용 `fake`는 정해 둔 응답 파일을 순서대로 돌려준다. `DOCMILL_OFFLINE=1`이면 Ollama 주소가 아닌 곳으로 나가는 요청을 막고 오류를 낸다. 호출마다 모델·입력/출력 토큰 수·지연 시간을 실행 로그(SQLite)에 남긴다. 이 클라이언트는 FR-61 에이전트에서만 쓰며, 기존 업무 도구의 결정적 결과에는 쓰지 않는다."
+depends = ["FR-16"]
+acceptance = [
+  "`DOCMILL_LLM=fake`로 두 번 호출하면 응답 파일의 첫째·둘째 응답이 차례로 온다",
+  "Ollama가 꺼져 있으면 연결하지 못한 주소를 알려 주는 오류를 돌려주고 프로세스는 죽지 않는다",
+  "`DOCMILL_OFFLINE=1`에서 외부 주소로 요청을 보내려 하면 차단 오류가 나고 실행 로그에 남는다",
+  "호출 한 번마다 실행 로그에 모델 이름·토큰 수·지연 시간이 한 줄씩 남는다",
+]
+
+[[requirement]]
+id = "FR-61"
+title = "근거 답변 에이전트 (docmill agent, LangGraph)"
+area = "에이전트"
+priority = "필수"
+phase = 12
+model = "opus"
+detail = "`docmill agent` 명령이 질문을 받아 LangGraph 상태 그래프로 답한다: 요청 분류 → `search_docs` → 근거로 초안 작성 → 숫자·문장이 근거 청크와 맞는지 확인 → 맞지 않는 문장이 있으면 다시 검색·재작성(최대 2회) → 출처를 단 답. 문서 작성 요청이면 기존 업무 도구를 호출한다. 근거를 찾지 못하면 지어내지 않고 '문서에서 찾지 못했습니다'라고 답한다. 출력은 Claude Code의 stream-json 형식과 같아서 `DOCMILL_STUDIO_AGENT_CMD=\"docmill agent\"`로 studio 채팅에 그대로 연결된다(구독 Claude 없이 사내에서 동작). 그래프 노드마다 이름·소요 시간을 실행 로그에 남긴다. LangGraph를 고른 이유(직접 만든 상태 기계와 비교)를 ADR로 남긴다."
+depends = ["FR-29", "FR-59", "FR-60"]
+acceptance = [
+  "`DOCMILL_LLM=fake`·`DOCMILL_EMBEDDER=hash`로 '연차는 며칠까지 쓸 수 있나'를 물으면 답에 휴가 규정 문서 출처가 1개 이상 있고 stream-json 마지막 줄이 result 이벤트다",
+  "문서에 없는 내용을 물으면 '문서에서 찾지 못했습니다'로 답하고 출처와 숫자를 만들어 내지 않는다",
+  "fake 응답이 근거와 다른 숫자를 쓰면 재작성 단계를 거치고, 2회 뒤에도 맞지 않는 문장은 빼고 경고를 붙인다",
+  "studio 서버를 `DOCMILL_STUDIO_AGENT_CMD=\"docmill agent\"`로 띄워 채팅하면 답과 출처 링크가 화면에 보이고, 출처를 누르면 원본 위치가 열린다",
+  "한 번 답할 때마다 실행 로그에 거친 노드 이름과 소요 시간이 순서대로 남는다",
+]
+
+[[requirement]]
+id = "FR-62"
+title = "사내 설치 번들 (온프레미스 compose)"
+area = "배포"
+priority = "필수"
+phase = 12
+detail = "`deploy/onprem/compose.yaml` 하나로 docmill 원격 MCP 서버·PostgreSQL+pgvector·Ollama를 함께 띄운다. 처음 실행 때 임베딩·답변 모델을 받아 두고, 작업 폴더는 볼륨으로 붙이며, 접근 토큰(`DOCMILL_HTTP_TOKEN`)은 필수다. 인터넷이 막힌 서버를 위해 `docmill bundle export`가 필요한 이미지와 모델을 다이제스트와 함께 묶고 `docmill bundle import`가 푼다. 설치·점검·백업 방법을 한국어 문서(`deploy/onprem/README.md`)로 둔다."
+depends = ["FR-24", "FR-58", "FR-60"]
+acceptance = [
+  "compose로 띄운 뒤 `/healthz`가 200이고 데이터베이스에 vector 확장이 켜져 있다",
+  "그 상태에서 `index_workspace`→`search_docs`가 PostgreSQL 저장소로 동작한다",
+  "docmill 컨테이너를 외부 인터넷이 없는 내부 네트워크에 두어도 색인·검색·에이전트(fake LLM)가 동작한다",
+  "토큰 없이 MCP를 호출하면 401을 돌려준다",
+  "`docmill bundle export --dry-run`이 넣을 이미지·모델 목록과 다이제스트를 출력한다",
+]
+
+[[requirement]]
+id = "FR-63"
+title = "검색·답변 품질 평가 세트"
+area = "평가"
+priority = "필수"
+phase = 12
+detail = "`evals/rag/`에 가상 회사 문서(규정·회의록·실적표·보고서)와 질문 30개 이상을 둔다. 질문마다 정답 출처 위치와 모범 답을 적는다. `docmill eval rag`가 recall@5·MRR·출처 정확도·근거 없는 문장 비율·평균 지연을 JSON으로 내고, 기준(recall@5 0.8 이상, 근거 없는 문장 0)에 못 미치면 0이 아닌 종료 코드를 낸다. 이 명령을 CI 관문으로 쓸 수 있게 기준값은 설정 파일로 둔다."
+depends = ["FR-59", "FR-61"]
+acceptance = [
+  "`evals/rag/`의 질문이 30개 이상이고 모든 질문에 정답 출처 위치가 있다",
+  "`DOCMILL_EMBEDDER=hash`·`DOCMILL_LLM=fake`로 `docmill eval rag`를 두 번 돌리면 같은 지표 JSON이 나온다",
+  "검색 결과를 일부러 비게 만들면(top_k=0) 기준 미달로 0이 아닌 종료 코드를 낸다",
+]
+
+[[requirement]]
+id = "FR-64"
+title = "쿠버네티스 배포 (Helm 차트)"
+area = "배포"
+priority = "선택"
+phase = 12
+detail = "`deploy/k8s/`에 Helm 차트를 둬서 docmill·PostgreSQL+pgvector·Ollama를 쿠버네티스에 올린다. 토큰은 Secret으로 받고, values로 Ollama를 끄고 바깥 Ollama 주소를 쓸 수 있다. 작업 폴더는 PersistentVolumeClaim으로 붙인다."
+depends = ["FR-62"]
+acceptance = [
+  "`helm lint deploy/k8s/docmill`이 통과한다",
+  "kind 클러스터에 설치하면 docmill 파드가 Ready가 되고 `/healthz`가 200이다",
+  "values에서 `ollama.enabled=false`와 바깥 주소를 주면 Ollama 파드 없이 그 주소로 연결한다",
+]
