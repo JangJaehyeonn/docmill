@@ -97,7 +97,11 @@ def _ollama(model: str, prompt: str) -> tuple[str, int, int]:
         req = urllib.request.Request(
             f"{base}/api/generate", data=body, headers={"Content-Type": "application/json"}
         )
-        opener = urllib.request.build_opener(_NoRedirect) if offline else None
+        opener = (
+            urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
+            if offline
+            else None
+        )
         open_fn = opener.open if opener else urllib.request.urlopen
         with open_fn(req, timeout=TIMEOUT_SECONDS) as resp:
             data: Any = json.loads(resp.read().decode("utf-8"))
@@ -107,11 +111,12 @@ def _ollama(model: str, prompt: str) -> tuple[str, int, int]:
         raise LLMError(f"Ollama에 연결하지 못했습니다: {base} ({exc})") from exc
     if not isinstance(data, dict) or not isinstance(data.get("response"), str):
         raise LLMError(f"Ollama 응답 형식이 올바르지 않습니다: {base}")
-    return (
-        data["response"],
-        int(data.get("prompt_eval_count") or _count(prompt)),
-        int(data.get("eval_count") or _count(data["response"])),
-    )
+    try:
+        n_in = int(data.get("prompt_eval_count") or _count(prompt))
+        n_out = int(data.get("eval_count") or _count(data["response"]))
+    except (ValueError, TypeError) as exc:
+        raise LLMError(f"Ollama 토큰 수 형식이 올바르지 않습니다: {base}") from exc
+    return data["response"], n_in, n_out
 
 
 def _dispatch(spec: str, prompt: str) -> tuple[str, int, int]:

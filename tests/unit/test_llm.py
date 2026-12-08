@@ -83,3 +83,48 @@ def test_offline_rejects_redirect(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _serve(body: bytes) -> http.server.HTTPServer:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_bad_token_count_becomes_llm_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _serve(b'{"response":"ok","prompt_eval_count":"bad","eval_count":1}')
+    monkeypatch.setenv("DOCMILL_HOME", str(tmp_path))
+    monkeypatch.setenv("DOCMILL_LLM", "ollama:m")
+    monkeypatch.setenv("DOCMILL_OLLAMA_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        with pytest.raises(llm.LLMError, match="토큰 수"):
+            llm.complete("x")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_offline_ignores_env_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _serve(b'{"response":"ok","prompt_eval_count":1,"eval_count":1}')
+    monkeypatch.setenv("DOCMILL_HOME", str(tmp_path))
+    monkeypatch.setenv("DOCMILL_LLM", "ollama:m")
+    monkeypatch.setenv("DOCMILL_OLLAMA_URL", f"http://127.0.0.1:{server.server_port}")
+    monkeypatch.setenv("DOCMILL_OFFLINE", "1")
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    try:
+        assert llm.complete("x") == "ok"
+    finally:
+        server.shutdown()
+        server.server_close()
