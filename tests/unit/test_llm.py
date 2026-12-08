@@ -128,3 +128,25 @@ def test_offline_ignores_env_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_server_token_count_zero_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = _serve(b'{"response":"cached reply","prompt_eval_count":0,"eval_count":0}')
+    monkeypatch.setenv("DOCMILL_OLLAMA_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        assert llm._ollama("m", "hello world") == ("cached reply", 0, 0)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_missing_token_count_falls_back_to_word_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = _serve(b'{"response":"cached reply"}')
+    monkeypatch.setenv("DOCMILL_OLLAMA_URL", f"http://127.0.0.1:{server.server_port}")
+    try:
+        assert llm._ollama("m", "hello world again") == ("cached reply", 3, 2)
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -79,6 +79,15 @@ def _fake(prompt: str) -> tuple[str, int, int]:
     return text, _count(prompt), _count(text)
 
 
+def _tokens(value: Any, text: str) -> int:
+    """서버가 준 토큰 수를 쓴다. 값이 없을 때만 단어 수로 추정한다 (0은 그대로 둔다)."""
+    if value is None:
+        return _count(text)
+    if isinstance(value, bool):
+        raise TypeError("토큰 수가 숫자가 아닙니다")
+    return int(value)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """오프라인 모드에서 리디렉션을 따라가지 않는다 (외부 주소 우회 방지)."""
 
@@ -112,8 +121,8 @@ def _ollama(model: str, prompt: str) -> tuple[str, int, int]:
     if not isinstance(data, dict) or not isinstance(data.get("response"), str):
         raise LLMError(f"Ollama 응답 형식이 올바르지 않습니다: {base}")
     try:
-        n_in = int(data.get("prompt_eval_count") or _count(prompt))
-        n_out = int(data.get("eval_count") or _count(data["response"]))
+        n_in = _tokens(data.get("prompt_eval_count"), prompt)
+        n_out = _tokens(data.get("eval_count"), data["response"])
     except (ValueError, TypeError) as exc:
         raise LLMError(f"Ollama 토큰 수 형식이 올바르지 않습니다: {base}") from exc
     return data["response"], n_in, n_out
