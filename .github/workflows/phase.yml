@@ -71,8 +71,10 @@ jobs:
             exit 0
           fi
           next=$((phase + 1))
-          if [ "$next" -gt 9 ]; then
-            echo "마지막 Phase까지 끝났습니다."
+          # 요구사항(issues.toml)에 다음 Phase가 없으면 끝낸다 (Phase 수를 고정하지 않는다).
+          last=$(python3 -c 'import tomllib; print(max(r["phase"] for r in tomllib.load(open("docs/requirements/issues.toml", "rb"))["requirement"]))')
+          if [ "$next" -gt "$last" ]; then
+            echo "마지막 Phase($last)까지 끝났습니다."
             exit 0
           fi
           existing=$(gh issue list --label "phase-$next" --state all --json number --jq length)
