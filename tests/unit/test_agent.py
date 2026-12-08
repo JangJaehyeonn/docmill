@@ -249,6 +249,30 @@ def test_needs_index_reindexes_then_errors(
     assert result["is_error"] is True and result["result"] != NOT_FOUND
 
 
+def test_empty_workspace_is_not_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCMILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOCMILL_EMBEDDER", "hash")
+    monkeypatch.setenv("DOCMILL_LLM", "fake")
+    monkeypatch.setattr(llm, "_fake_index", 0)
+    _responses(tmp_path, monkeypatch, ["question"])
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    result = _ask(empty, "연차는?")[-1]
+    assert result["is_error"] is False
+    assert result["result"] == NOT_FOUND and result["sources"] == []
+
+
+def test_listed_numbers_after_comma_are_checked() -> None:
+    assert [q.value for q in quantities("15일,30일 1,234원 1.5%")] == [
+        "15",
+        "30",
+        "1234",
+        "1.5",
+    ]
+    assert check_answer("연차는 15일,30일 중 선택합니다.", [RULE])
+    assert check_answer("연차는 15일, 30일 중 선택합니다.", [RULE])
+
+
 def test_glued_number_is_checked() -> None:
     assert [q.value for q in quantities("연차는30일입니다. 2026-12 -10억원")] == [
         "30",

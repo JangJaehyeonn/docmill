@@ -20,7 +20,9 @@ NOT_FOUND = "문서에서 찾지 못했습니다."
 
 _WORD = re.compile(r"[^\W\d_]+")
 # A leading minus counts only when it is not glued to a word or number ("2026-12" is two numbers).
-_NUMBER = re.compile(r"(?:(?<![\w.])([-−]))?(?<![\d.,])(\d+(?:[.,]\d+)*)([^\W\d_]+|%)?")
+# Digits must not continue another number ("1,234" stays whole), but a list comma after a
+# unit starts a new one ("15일,30일" is two numbers).
+_NUMBER = re.compile(r"(?:(?<![\w.])([-−]))?(?<!\d)(?<!\d[.,])(\d+(?:[.,]\d+)*)([^\W\d_]+|%)?")
 _SENTENCE_END = re.compile(r"(?<=[.!?。])\s+|\n+")
 # Longest first so "에서" is stripped before "서".
 _PARTICLES = (
