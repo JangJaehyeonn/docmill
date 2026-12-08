@@ -82,8 +82,13 @@ describe("result 이벤트의 출처 (FR-61)", () => {
     expect(parseLine(JSON.stringify({ type: "result", result: "답" }))).toEqual([]);
     expect(parseSources([{ path: "/etc/passwd" }, { path: "../x.docx" }, { path: "" }, 3, null])).toEqual([]);
     expect(parseSources("x")).toEqual([]);
-    expect(parseSources([{ path: "a\\b.docx", location: "x" }])).toEqual([
-      { path: "a/b.docx", label: "위치 정보 없음", excerpt: "", target: null },
+    expect(parseSources([{ path: "인사/휴가.docx", location: "x" }])).toEqual([
+      { path: "인사/휴가.docx", label: "위치 정보 없음", excerpt: "", target: null },
+    ]);
+  });
+  it("에이전트가 준 POSIX 경로를 바꾸지 않는다 (역슬래시가 든 파일 이름)", () => {
+    expect(parseSources([{ path: "인사\\휴가.docx" }])).toEqual([
+      { path: "인사\\휴가.docx", label: "위치 정보 없음", excerpt: "", target: null },
     ]);
   });
 });

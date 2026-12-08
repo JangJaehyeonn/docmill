@@ -123,7 +123,7 @@ export function parseSources(value: unknown): ChatSource[] {
     const location =
       typeof item.location === "object" && item.location !== null ? (item.location as Record<string, unknown>) : {};
     out.push({
-      path: file.replace(/\\/g, "/"),
+      path: file,
       label: typeof item.label === "string" && item.label !== "" ? item.label : sourceLabel(location),
       excerpt: typeof item.excerpt === "string" ? item.excerpt : "",
       target: hwpTarget(location),

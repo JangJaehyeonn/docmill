@@ -1,8 +1,11 @@
 """근거 대조 규칙 (FR-61).
 
 에이전트 답의 문장이 근거 청크와 맞는지 AI 없이 확인한다.
-- 숫자: 문장의 숫자는 모두 근거 글에 있어야 한다.
+- 숫자: 문장의 숫자는 부호·바로 붙은 단위(`15일`, `-10억원`)까지 근거 글에 있어야 한다.
+  근거의 같은 값에 다른 단위만 붙어 있으면(`제2조`의 2와 `2일`) 맞지 않는 것으로 본다.
 - 문장: 문장의 핵심어(조사를 뗀 두 글자 이상 낱말)가 하나 이상 근거 글에 있어야 한다.
+- 근거는 청크 목록으로 받는다. 문장의 숫자·핵심어가 여러 청크에 나뉘어 있어도 되며,
+  검증과 출처 고르기는 같은 규칙(`sentence_support`)을 쓴다.
 같은 입력이면 같은 결과를 낸다.
 """
 
@@ -16,7 +19,8 @@ from typing import Any
 NOT_FOUND = "문서에서 찾지 못했습니다."
 
 _WORD = re.compile(r"\b[^\W\d_]\w*")
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# A leading minus counts only when it is not glued to a word or number ("2026-12" is two numbers).
+_NUMBER = re.compile(r"(?<![\w.])([-−])?(\d+(?:[.,]\d+)*)([^\W\d_]+|%)?")
 _SENTENCE_END = re.compile(r"(?<=[.!?。])\s+|\n+")
 # Longest first so "에서" is stripped before "서".
 _PARTICLES = (
@@ -112,9 +116,39 @@ def key_terms(text: str) -> list[str]:
     return terms
 
 
+@dataclass(frozen=True)
+class Quantity:
+    """글에 나온 수치: 부호를 포함한 값과 바로 뒤에 붙은 단위(없으면 빈 글자)."""
+
+    value: str
+    unit: str
+
+
+def quantities(text: str) -> list[Quantity]:
+    """글에 나온 수치를 순서대로 돌려준다. 값은 쉼표를 떼고 음수 부호를 `-`로 남긴다."""
+    found = []
+    for sign, digits, unit in _NUMBER.findall(text):
+        value = ("-" if sign else "") + digits.replace(",", "")
+        found.append(Quantity(value, unit.lower()))
+    return found
+
+
 def numbers(text: str) -> list[str]:
-    """글에 나온 숫자를 쉼표를 뗀 모양으로 순서대로 돌려준다."""
-    return [n.replace(",", "") for n in _NUMBER.findall(text)]
+    """글에 나온 숫자를 쉼표를 뗀 모양(음수면 `-` 포함)으로 순서대로 돌려준다."""
+    return [q.value for q in quantities(text)]
+
+
+def _units_match(claim: str, known: str) -> bool:
+    # Korean units are glued to particles/endings ("15일입니다" vs "15일까지"), so the
+    # unit's first letter decides: 일·원·억·조·% ... A bare number cannot be tied to a unit.
+    return not claim or not known or claim[0] == known[0]
+
+
+def quantity_in(claim: Quantity, text: str) -> bool:
+    """수치가 같은 값·맞는 단위로 글에 있는가."""
+    return any(
+        q.value == claim.value and _units_match(claim.unit, q.unit) for q in quantities(text)
+    )
 
 
 def split_sentences(text: str) -> list[str]:
@@ -141,26 +175,50 @@ class Mismatch:
     reason: str
 
 
-def check_sentence(sentence: str, evidence: str) -> str | None:
-    """문장이 근거와 맞으면 None, 아니면 이유를 돌려준다."""
-    known = set(numbers(evidence))
-    missing = [n for n in numbers(sentence) if n not in known]
-    if missing:
-        return f"근거에 없는 숫자: {', '.join(missing)}"
+def _shares_term(terms: list[str], text: str) -> bool:
+    lower = text.lower()
+    return any(t in lower for t in terms)
+
+
+def sentence_support(sentence: str, chunks: Sequence[str]) -> tuple[str | None, list[int]]:
+    """문장을 근거 청크들과 대조한다.
+
+    맞으면 (None, 근거가 된 청크 순번), 아니면 (이유, [])를 돌려준다.
+    수치는 각각 어느 한 청크에 같은 값·단위로 있어야 하고,
+    핵심어는 하나 이상 어느 청크에 있어야 한다.
+    """
     terms = key_terms(sentence)
-    lower = evidence.lower()
-    if terms and not any(t in lower for t in terms):
-        return "근거 문서에 없는 내용"
-    return None
+    related = [n for n, text in enumerate(chunks) if not terms or _shares_term(terms, text)]
+    if terms and not related:
+        return "근거 문서에 없는 내용", []
+    picked: set[int] = set()
+    missing: list[str] = []
+    for claim in quantities(sentence):
+        holders = [n for n, text in enumerate(chunks) if quantity_in(claim, text)]
+        if not holders:
+            missing.append(claim.value + claim.unit[:1])
+            continue
+        # Prefer chunks that also talk about the same subject.
+        picked.update([n for n in holders if n in related] or holders)
+    if missing:
+        return f"근거에 없는 숫자: {', '.join(missing)}", []
+    if not picked:
+        picked.update(related)
+    return None, sorted(picked)
 
 
-def check_answer(draft: str, evidence: str) -> list[Mismatch]:
-    """답의 문장마다 근거와 대조해 맞지 않는 문장을 돌려준다."""
+def check_sentence(sentence: str, chunks: Sequence[str]) -> str | None:
+    """문장이 근거 청크와 맞으면 None, 아니면 이유를 돌려준다."""
+    return sentence_support(sentence, chunks)[0]
+
+
+def check_answer(draft: str, chunks: Sequence[str]) -> list[Mismatch]:
+    """답의 문장마다 근거 청크와 대조해 맞지 않는 문장을 돌려준다."""
     found: list[Mismatch] = []
     for sentence in split_sentences(draft):
         if is_not_found(sentence):
             continue
-        reason = check_sentence(sentence, evidence)
+        reason = check_sentence(sentence, chunks)
         if reason is not None:
             found.append(Mismatch(sentence, reason))
     return found
@@ -184,16 +242,11 @@ def location_label(location: dict[str, Any]) -> str:
     return "위치 정보 없음"
 
 
-def supports(sentence: str, chunk_text: str) -> bool:
-    """청크가 문장의 근거가 되는가 (숫자가 모두 있고 핵심어가 하나 이상 겹친다)."""
-    lower = chunk_text.lower()
-    known = set(numbers(chunk_text))
-    if any(n not in known for n in numbers(sentence)):
-        return False
-    terms = key_terms(sentence)
-    return not terms or any(t in lower for t in terms)
-
-
 def supporting_indexes(sentences: Sequence[str], chunk_texts: Sequence[str]) -> list[int]:
-    """문장들의 근거가 되는 청크 순번을 청크 순서대로 돌려준다."""
-    return [n for n, text in enumerate(chunk_texts) if any(supports(s, text) for s in sentences)]
+    """문장들의 근거가 되는 청크 순번을 청크 순서대로 돌려준다 (검증과 같은 규칙)."""
+    picked: set[int] = set()
+    for sentence in sentences:
+        reason, indexes = sentence_support(sentence, chunk_texts)
+        if reason is None:
+            picked.update(indexes)
+    return sorted(picked)

@@ -16,11 +16,15 @@ from docmill.agent import (
 from docmill.agent import graph as agent_graph
 from docmill.agent.grounding import (
     NOT_FOUND,
+    Quantity,
     check_answer,
+    check_sentence,
     is_relevant,
     key_terms,
     location_label,
     numbers,
+    quantities,
+    sentence_support,
     split_sentences,
     supporting_indexes,
 )
@@ -74,8 +78,8 @@ def test_grounding_helpers() -> None:
     assert split_sentences("가. 나!\n다") == ["가.", "나!", "다"]
     assert is_relevant("연차는 며칠", RULE)
     assert not is_relevant("회사 주차장은 몇 대까지 세울 수 있나", RULE)
-    found = check_answer("연차는 최대 30일입니다. 연차는 15일입니다. 주차장은 넓습니다.", RULE)
-    assert [m.reason for m in found] == ["근거에 없는 숫자: 30", "근거 문서에 없는 내용"]
+    found = check_answer("연차는 최대 30일입니다. 연차는 15일입니다. 주차장은 넓습니다.", [RULE])
+    assert [m.reason for m in found] == ["근거에 없는 숫자: 30일", "근거 문서에 없는 내용"]
     assert location_label({"sheet": "S", "range": "A1:B2"}) == "S!A1:B2"
     assert location_label({"range": "A1"}) == "A1"
     assert location_label({"slide": 3}) == "슬라이드 3"
@@ -83,6 +87,38 @@ def test_grounding_helpers() -> None:
     assert location_label({"paragraph": 4}) == "5번째 문단"
     assert location_label({}) == "위치 정보 없음"
     assert supporting_indexes(["연차는 15일"], ["병가", RULE]) == [1]
+
+
+def test_numbers_keep_sign() -> None:
+    assert numbers("매출은 -10억원, 비용은 1,000원, 손익 −3%") == ["-10", "1000", "-3"]
+    # A hyphen glued to a number or word is not a minus sign.
+    assert numbers("2026-12-08 A-3") == ["2026", "12", "08", "3"]
+    assert quantities("-10억원") == [Quantity("-10", "억원")]
+    evidence = ["매출은 -10억원입니다."]
+    assert check_sentence("매출은 10억원입니다.", evidence) == "근거에 없는 숫자: 10억"
+    assert check_sentence("매출은 -10억원입니다.", evidence) is None
+    assert supporting_indexes(["매출은 10억원입니다."], evidence) == []
+
+
+def test_numbers_are_tied_to_units() -> None:
+    # "제2조" must not back up "2일".
+    assert check_sentence("연차는 최대 2일까지 쓸 수 있습니다.", [RULE]) == "근거에 없는 숫자: 2일"
+    assert check_sentence("연차는 최대 15일입니다.", [RULE]) is None
+    assert check_sentence("연차는 1년에 15일까지 쓸 수 있습니다.", [RULE]) is None
+    assert check_sentence("연차 규정은 제2조입니다.", [RULE]) is None
+    assert check_sentence("매출은 10만원입니다.", ["매출은 10억원입니다."]) is not None
+    assert supporting_indexes(["연차는 최대 2일입니다."], [RULE]) == []
+
+
+def test_sources_cover_combined_chunks() -> None:
+    chunks = ["연차는 15일입니다.", "병가는 10일입니다.", "식대는 8,000원입니다."]
+    sentence = "연차는 15일이고 병가는 10일입니다."
+    assert check_answer(sentence, chunks) == []
+    assert sentence_support(sentence, chunks) == (None, [0, 1])
+    assert supporting_indexes([sentence], chunks) == [0, 1]
+    # Verification and source picking agree: a rejected sentence picks no source.
+    assert check_answer("연차는 15일이고 병가는 12일입니다.", chunks)
+    assert supporting_indexes(["연차는 15일이고 병가는 12일입니다."], chunks) == []
 
 
 def test_prompt_parsing(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -179,7 +215,22 @@ def test_unexpected_error(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_index_error(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _responses(tmp_path, monkeypatch, ["question"])
     result = _ask(tmp_path / "missing", "연차는?")[-1]
-    assert result["result"] == NOT_FOUND
+    # An index failure is an error, not a normal "not found" answer.
+    assert result["type"] == "result" and result["is_error"] is True
+    assert result["result"] != NOT_FOUND and "색인 실패" in result["result"]
+    assert result["sources"] == []
+    assert [n for n, _ in _nodes(tmp_path / "home")] == ["classify", "search"]
+
+
+def test_search_error(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _responses(tmp_path, monkeypatch, ["question"])
+
+    def broken(*_: Any) -> str:
+        return json.dumps({"results": [], "error": "색인 손상", "step": "search"})
+
+    monkeypatch.setattr(agent_graph, "search_docs", broken)
+    result = _ask(ws, "연차는?")[-1]
+    assert result["is_error"] is True and "색인 손상" in result["result"]
 
 
 def test_task_calls_business_tool(

@@ -15,6 +15,8 @@
 `docmill.agent.graph`에서 LangGraph `StateGraph`(상태는 `TypedDict`)로 노드 `classify`·`search`·`draft`·`verify`·`answer`·`not_found`·`task`와
 조건부 간선을 정의한다. 노드 함수는 감싸개(`Trace.wrap`)를 거쳐 실행 로그 `tool_runs`에 `agent_node` 행(노드 이름·순번·소요 시간)을 남긴다.
 LLM은 분류·초안·도구 선택에만 쓰고, 근거 대조(`verify`)는 숫자와 핵심어를 비교하는 결정적 규칙(`docmill.agent.grounding`)으로 한다.
+숫자는 부호와 바로 붙은 단위의 첫 글자(`15일`, `-10억원`)까지 맞아야 하고, 검증과 출처 고르기는 같은 청크 단위 규칙을 써서 여러 청크를 합친 문장은 뒷받침한 청크를 모두 출처로 단다.
+색인·검색 실패는 '문서에서 찾지 못했습니다'가 아니라 오류 결과로 돌려준다.
 `docmill agent`가 질문을 stdin(또는 인자)으로 받아 stream-json을 한 줄씩 내고, 마지막 줄 `result` 이벤트에 `sources`·`warnings`를 덧붙인다.
 studio 서버는 `result`의 `sources`를 출처 링크로 바꾸고, 누르면 FR-47 문장 출처와 같은 방식으로 원본 탭을 열어 근거를 강조한다.
 의존성은 `langgraph>=1.0,<2`이다.

@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from docmill import llm, runlog
-from docmill.agent.graph import AgentState, Trace, run_graph
+from docmill.agent.graph import AgentState, SearchError, Trace, run_graph
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ def run_agent(prompt: str, emit: Emit, workspace: str | None = None) -> None:
         try:
             state = run_graph(question, prompt, resolve_workspace(prompt, workspace), trace)
             events = answer_events(state, session, int((time.perf_counter() - start) * 1000))
-        except llm.LLMError as exc:
+        except (llm.LLMError, SearchError) as exc:
             status = "error"
             events = error_events(str(exc), session, int((time.perf_counter() - start) * 1000))
         except Exception as exc:  # the agent must answer, not crash

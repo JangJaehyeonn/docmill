@@ -39,6 +39,10 @@ TOP_K_STEP = 3
 NODE_TOOL = "agent_node"
 
 
+class SearchError(RuntimeError):
+    """작업 폴더 색인·검색이 실패했다 ('문서에서 찾지 못했습니다'와 구분되는 오류)."""
+
+
 class AgentState(TypedDict, total=False):
     """그래프가 노드 사이에 넘기는 상태."""
 
@@ -158,16 +162,18 @@ def search(state: AgentState) -> dict[str, Any]:
     if not state.get("indexed"):
         indexed = _json(runlog.logged(index_workspace)(workspace))
         if "error" in indexed:
-            return {**update, "evidence": [], "search_note": str(indexed["error"])}
+            raise SearchError(f"작업 폴더 색인 실패: {indexed['error']}")
     top_k = BASE_TOP_K + TOP_K_STEP * state.get("attempts", 0)
     found = _json(runlog.logged(search_docs)(state["question"], workspace, top_k))
+    if found.get("error"):
+        raise SearchError(f"문서 검색 실패: {found['error']}")
     results = found.get("results")
     evidence = [
         r
         for r in (results if isinstance(results, list) else [])
         if isinstance(r, dict) and is_relevant(state["question"], str(r.get("excerpt", "")))
     ]
-    note = str(found.get("error") or found.get("message") or "")
+    note = str(found.get("message") or "")
     return {**update, "evidence": evidence, "search_note": note}
 
 
@@ -211,13 +217,13 @@ def draft(state: AgentState) -> dict[str, Any]:
     return {"draft": llm.complete(prompt).strip(), "attempts": state.get("attempts", 0) + 1}
 
 
-def _evidence_text(state: AgentState) -> str:
-    return "\n".join(str(r.get("excerpt", "")) for r in state.get("evidence", []))
+def _evidence_texts(state: AgentState) -> list[str]:
+    return [str(r.get("excerpt", "")) for r in state.get("evidence", [])]
 
 
 def verify(state: AgentState) -> dict[str, Any]:
     """초안의 숫자·문장이 근거 청크와 맞는지 AI 없이 대조한다."""
-    found = check_answer(state.get("draft", ""), _evidence_text(state))
+    found = check_answer(state.get("draft", ""), _evidence_texts(state))
     return {"mismatches": [{"sentence": m.sentence, "reason": m.reason} for m in found]}
 
 
@@ -243,7 +249,7 @@ def answer(state: AgentState) -> dict[str, Any]:
             f"근거와 맞지 않는 문장 {len(bad)}개를 {MAX_REWRITES}번 다시 써도 고치지 못해 뺐습니다."
         )
     evidence = state.get("evidence", [])
-    picked = supporting_indexes(kept, [str(r.get("excerpt", "")) for r in evidence])
+    picked = supporting_indexes(kept, _evidence_texts(state))
     sources = [_source(evidence[n]) for n in picked]
     if not kept:
         body = "근거 문서와 맞는 답을 만들지 못했습니다." if bad else NOT_FOUND
@@ -355,7 +361,10 @@ def build_graph(trace: Trace) -> Any:
 
 
 def run_graph(question: str, prompt: str, workspace: str, trace: Trace) -> AgentState:
-    """그래프를 끝까지 돌려 마지막 상태를 돌려준다. LLM 실패는 `llm.LLMError`로 올라온다."""
+    """그래프를 끝까지 돌려 마지막 상태를 돌려준다.
+
+    LLM 실패는 `llm.LLMError`, 색인·검색 실패는 `SearchError`로 올라온다.
+    """
     initial: AgentState = {"question": question, "prompt": prompt, "workspace": workspace}
     final = build_graph(trace).invoke(initial)
     return cast(AgentState, final)
