@@ -863,7 +863,7 @@ area = "검색"
 priority = "필수"
 phase = 12
 model = "opus"
-detail = "`index_workspace(workspace)` 도구가 작업 폴더의 xlsx·pptx·docx·hwp·hwpx 본문을 청크로 나눠 임베딩과 함께 저장한다. 청크 단위는 엑셀은 표의 행 묶음, PPT는 슬라이드, 워드·한글은 문단 묶음이며, 청크마다 파일 경로·위치(시트와 셀 범위, 슬라이드 번호, 문단 번호)·파일 해시를 남긴다. 파일 해시가 그대로면 다시 색인하지 않는다. 저장소는 기본 SQLite(sqlite-vec)이고 `DOCMILL_DATABASE_URL`이 postgres 주소면 PostgreSQL+pgvector를 쓴다. 임베더는 `DOCMILL_EMBEDDER`로 고른다: `ollama:<모델>`(기본 `ollama:bge-m3`, 로컬 실행)과 테스트용 `hash`(같은 글이면 같은 벡터를 내는 결정적 임베더). 작업 폴더 밖 파일(심볼릭 링크 포함)은 읽지 않는다. 저장소·임베더 선택 이유는 ADR로 남긴다."
+detail = "도구 `index_workspace(workspace)`가 작업 폴더의 xlsx·pptx·docx·hwp·hwpx 본문을 청크로 나눠 임베딩과 함께 저장한다. 청크 단위는 엑셀은 표의 행 묶음, PPT는 슬라이드, 워드·한글은 문단 묶음이며, 청크마다 파일 경로·위치(시트와 셀 범위, 슬라이드 번호, 문단 번호)·파일 해시를 남긴다. 파일 해시가 그대로면 다시 색인하지 않는다. 저장소는 기본 SQLite(sqlite-vec)이고 `DOCMILL_DATABASE_URL`이 postgres 주소면 PostgreSQL+pgvector를 쓴다. 임베더는 `DOCMILL_EMBEDDER`로 고른다: `ollama:<모델>`(기본 `ollama:bge-m3`, 로컬 실행)과 테스트용 `hash`(같은 글이면 같은 벡터를 내는 결정적 임베더). 작업 폴더 밖 파일(심볼릭 링크 포함)은 읽지 않는다. 저장소·임베더 선택 이유는 ADR로 남긴다."
 depends = ["FR-26"]
 acceptance = [
   "xlsx·pptx·docx가 하나씩 있는 폴더에 `index_workspace`를 부르면 결과 `files`가 3이고 `chunks`가 0보다 크며, 모든 청크에 파일 경로와 위치 정보가 있다",
@@ -879,7 +879,7 @@ title = "근거 검색 (search_docs)"
 area = "검색"
 priority = "필수"
 phase = 12
-detail = "`search_docs(query, workspace, top_k=5, folders=None)` 도구가 키워드 검색(BM25)과 벡터 검색을 함께 돌리고 RRF(순위 합치기)로 섞어 상위 청크를 돌려준다. 결과마다 본문 발췌·파일 경로·위치·점수를 담고, 위치는 FR-47 문장 출처와 같은 형식이라 studio에서 누르면 원본의 그 위치를 연다. 같은 입력이면 같은 순서를 낸다(점수가 같으면 파일 경로·위치 순). `folders`를 주면 그 하위 폴더 안에서만 찾는다. 색인이 없거나 오래됐으면 검색하지 않고 `index_workspace`를 먼저 부르라는 안내를 돌려준다."
+detail = "도구 `search_docs(query, workspace, top_k=5, folders=None)`가 키워드 검색(BM25)과 벡터 검색을 함께 돌리고 RRF(순위 합치기)로 섞어 상위 청크를 돌려준다. 결과마다 본문 발췌·파일 경로·위치·점수를 담고, 위치는 FR-47 문장 출처와 같은 형식이라 studio에서 누르면 원본의 그 위치를 연다. 같은 입력이면 같은 순서를 낸다(점수가 같으면 파일 경로·위치 순). `folders`를 주면 그 하위 폴더 안에서만 찾는다. 색인이 없거나 오래됐으면 검색하지 않고 `index_workspace`를 먼저 부르라는 안내를 돌려준다."
 depends = ["FR-58", "FR-47"]
 acceptance = [
   "휴가 규정 docx와 주간 보고 pptx 3개가 있는 폴더에서 '연차는 며칠까지 쓸 수 있나'를 검색하면 1위가 휴가 규정 문서의 해당 문단이고 문단 번호가 있다",
