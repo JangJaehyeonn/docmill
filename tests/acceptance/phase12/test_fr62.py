@@ -7,7 +7,10 @@
 - postgres 컨테이너의 사용자·DB 이름은 환경 변수 POSTGRES_USER·POSTGRES_DB (기본 docmill).
 - docmill 컨테이너 안에서 `python -m docmill.cli`로 색인·검색을 돌릴 수 있고, DOCMILL_DATABASE_URL이 postgres 주소다.
   (CLI 하위 명령 `index`·`search`는 아직 정해지지 않아 MCP 도구 함수를 직접 부른다.)
-- docmill 서비스가 붙은 네트워크는 compose에서 `internal: true`다 (인터넷 차단).
+- compose에 `internal: true` 네트워크(인터넷 차단)가 있고 postgres는 그 네트워크에 붙는다.
+  docmill은 그 네트워크와 호스트 포트를 여는 네트워크에 함께 붙는다 (internal 네트워크만으로는 포트를 열 수 없다).
+- docmill 이미지 안의 `python`은 docmill이 설치된 파이썬이다 (예: PATH에 /app/.venv/bin).
+- 내부 네트워크 확인은 같은 이미지를 internal 네트워크에만 붙여 `docker run`으로 한 번 더 띄워서 한다.
 - `docmill bundle export --dry-run`은 이미지·모델 목록과 `sha256:` 다이제스트를 stdout에 낸다.
 """
 
@@ -139,19 +142,72 @@ def test_index_and_search_work_on_postgres(stack: tuple[dict[str, str], int]) ->
     assert "휴가규정.docx" in out.stdout
 
 
+_PY_OFFLINE_CHECK = (
+    "import urllib.request\n"
+    "try:\n"
+    "    urllib.request.urlopen('https://example.com', timeout=5)\n"
+    "    print('NET_OPEN')\n"
+    "except Exception:\n"
+    "    print('NET_BLOCKED')\n"
+)
+
+
 @pytest.mark.fr("FR-62")
 def test_docmill_container_on_internal_network_still_works(
-    stack: tuple[dict[str, str], int],
+    stack: tuple[dict[str, str], int], tmp_path: Path
 ) -> None:
     env, _ = stack
     cfg = _compose(env, "config", "--format", "json")
     assert cfg.returncode == 0, cfg.stderr
     conf: dict[str, Any] = json.loads(cfg.stdout)
-    nets = conf["services"]["docmill"]["networks"]
-    assert nets and all(conf["networks"][n].get("internal") for n in nets), nets
-    out = _compose(env, "exec", "-T", "docmill", "python", "-c", _PY_INDEX_SEARCH)
+    internal = [n for n, v in conf.get("networks", {}).items() if v and v.get("internal")]
+    assert internal, "internal: true 네트워크가 있어야 한다"
+    pg_nets = conf["services"]["postgres"].get("networks") or {}
+    shared = [
+        n
+        for n in internal
+        if n in pg_nets and n in (conf["services"]["docmill"].get("networks") or {})
+    ]
+    assert shared, f"docmill과 postgres가 함께 붙은 internal 네트워크가 있어야 한다: {internal}"
+    net_name = conf["networks"][shared[0]].get("name") or f"docmill-onprem-test_{shared[0]}"
+    image = _compose(env, "images", "-q", "docmill").stdout.strip().splitlines()
+    assert image, "docmill 이미지를 찾지 못했다"
+    db_url = _compose(
+        env, "exec", "-T", "docmill", "sh", "-c", "echo $DOCMILL_DATABASE_URL"
+    ).stdout.strip()
+    assert db_url.startswith("postgres"), db_url
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "resp.json").write_text(
+        json.dumps(["question", "연차는 최대 15일까지 쓸 수 있습니다.", "ok"], ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    def run(*cmd: str, stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [
+                "docker", "run", "--rm", "-i", "--network", net_name,
+                "-v", f"{env['DOCMILL_WORKSPACE']}:/workspace",
+                "-v", f"{fake}:/fake:ro",
+                "-e", f"DOCMILL_DATABASE_URL={db_url}",
+                "-e", "DOCMILL_EMBEDDER=hash",
+                "-e", "DOCMILL_LLM=fake",
+                "-e", "DOCMILL_LLM_FAKE_RESPONSES=/fake/resp.json",
+                "-e", "DOCMILL_STUDIO_WORKSPACE=/workspace",
+                "--entrypoint", cmd[0], image[0], *cmd[1:],
+            ],
+            input=stdin, capture_output=True, text=True, timeout=300,
+        )  # fmt: skip
+
+    net = run("python", "-c", _PY_OFFLINE_CHECK)
+    assert "NET_BLOCKED" in net.stdout, net.stdout + net.stderr
+    out = run("python", "-c", _PY_INDEX_SEARCH)
     assert out.returncode == 0, out.stderr
     assert "휴가규정.docx" in out.stdout
+    agent = run("python", "-m", "docmill.cli", "agent", stdin="연차는 며칠까지 쓸 수 있나")
+    assert agent.returncode == 0, agent.stderr
+    lines = [ln for ln in agent.stdout.splitlines() if ln.strip()]
+    assert lines and json.loads(lines[-1])["type"] == "result", agent.stdout
 
 
 @pytest.mark.fr("FR-62")

@@ -3,7 +3,8 @@
 필요한 샘플: tests/fixtures/ 의 sales_q3.xlsx, company_intro.pptx, meeting_1111.docx (있음).
 가정 (구현 방법이 정해지면 맞춰 고친다):
 - 결과 JSON: files(int)·chunks(int)·reindexed(색인한 파일 경로 목록)·skipped([{path, reason}])
-  ·items([{id, path, location, hash, vector}]) (청크 목록과 임베딩).
+  ·items([{id, path, location, hash, vector_hash}]) (청크 목록. 벡터 자체는 AI에 넘기지 않고
+  `vector_hash`(벡터를 정해진 방식으로 직렬화한 sha256)만 돌려준다).
 - 임베더는 DOCMILL_EMBEDDER=hash (아래 호출 도우미가 넣는다).
 """
 
@@ -127,9 +128,10 @@ def test_hash_embedder_is_deterministic(tmp_path: Path) -> None:
     second = _index(tmp_path / "home2", ws)
 
     def key(r: dict[str, Any]) -> list[tuple[str, str]]:
-        return sorted((i["id"], json.dumps(i["vector"])) for i in r["items"])
+        return sorted((i["id"], str(i["vector_hash"])) for i in r["items"])
 
     assert key(first) == key(second)
+    assert all("vector" not in i for i in first["items"]), "벡터 자체를 결과에 싣지 않는다"
 
 
 @pytest.mark.fr("FR-58")
