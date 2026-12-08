@@ -233,6 +233,34 @@ def test_search_error(ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert result["is_error"] is True and "색인 손상" in result["result"]
 
 
+def test_needs_index_reindexes_then_errors(
+    ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _responses(tmp_path, monkeypatch, ["question"])
+    calls: list[int] = []
+
+    def stale(*_: Any) -> str:
+        calls.append(1)
+        return json.dumps({"results": [], "message": "재색인", "needs_index": True})
+
+    monkeypatch.setattr(agent_graph, "search_docs", stale)
+    result = _ask(ws, "연차는?")[-1]
+    assert len(calls) == 2  # one re-index and one more search, no endless loop
+    assert result["is_error"] is True and result["result"] != NOT_FOUND
+
+
+def test_glued_number_is_checked() -> None:
+    assert [q.value for q in quantities("연차는30일입니다. 2026-12 -10억원")] == [
+        "30",
+        "2026",
+        "12",
+        "-10",
+    ]
+    assert key_terms("연차는30일입니다") == ["연차"]
+    assert check_answer("연차는30일입니다.", [RULE])
+    assert not check_answer("연차는15일입니다.", [RULE])
+
+
 def test_task_calls_business_tool(
     ws: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

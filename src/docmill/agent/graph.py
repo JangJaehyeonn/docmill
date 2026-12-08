@@ -155,16 +155,26 @@ def _json(text: str) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _index(workspace: str) -> None:
+    indexed = _json(runlog.logged(index_workspace)(workspace))
+    if "error" in indexed:
+        raise SearchError(f"작업 폴더 색인 실패: {indexed['error']}")
+
+
 def search(state: AgentState) -> dict[str, Any]:
     """작업 폴더를 색인(바뀐 파일만)하고 `search_docs`로 질문과 관련된 근거 청크를 찾는다."""
     workspace = state["workspace"]
     update: dict[str, Any] = {"indexed": True}
     if not state.get("indexed"):
-        indexed = _json(runlog.logged(index_workspace)(workspace))
-        if "error" in indexed:
-            raise SearchError(f"작업 폴더 색인 실패: {indexed['error']}")
+        _index(workspace)
     top_k = BASE_TOP_K + TOP_K_STEP * state.get("attempts", 0)
     found = _json(runlog.logged(search_docs)(state["question"], workspace, top_k))
+    if found.get("needs_index"):
+        # Files changed right after indexing: re-index once and search again.
+        _index(workspace)
+        found = _json(runlog.logged(search_docs)(state["question"], workspace, top_k))
+        if found.get("needs_index"):
+            raise SearchError("문서 검색 실패: 색인이 계속 바뀌어 검색하지 못했습니다.")
     if found.get("error"):
         raise SearchError(f"문서 검색 실패: {found['error']}")
     results = found.get("results")
