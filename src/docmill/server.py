@@ -31,6 +31,7 @@ from docmill.tools.rehearse import register_reviewer, rehearse_review
 from docmill.tools.report import excel_to_report_ppt
 from docmill.tools.review import review_map
 from docmill.tools.search import index_workspace
+from docmill.tools.search_docs import search_docs
 from docmill.tools.suggest import suggest_actions
 from docmill.tools.tasks import doc_to_task_table
 from docmill.tools.template import apply_template
@@ -158,6 +159,11 @@ def _register_index(server: MCPServer) -> None:
     server.tool()(index_workspace)
 
 
+def _register_search_docs(server: MCPServer) -> None:
+    """`search_docs` 업무 도구(FR-59)를 등록한다."""
+    server.tool()(search_docs)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -180,6 +186,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_periods,
     _register_hwpx_report,
     _register_index,
+    _register_search_docs,
 )
 
 
