@@ -61,6 +61,14 @@ def test_stale_after_change(ws: Path) -> None:
     assert _search(ws, "회식")["message"] == NEED_INDEX
 
 
+def test_unparsable_file_does_not_block_search(ws: Path) -> None:
+    (ws / "broken.xlsx").write_bytes(b"not a zip")
+    index_workspace(str(ws))
+    assert _search(ws, "회식")["results"]
+    make_docx(ws / "new.docx", ["새 문서"])
+    assert _search(ws, "회식")["message"] == NEED_INDEX
+
+
 def test_errors(ws: Path, tmp_path: Path) -> None:
     assert _search(tmp_path / "none", "q")["step"] == "workspace"
     assert _search(ws, " ")["step"] == "query"

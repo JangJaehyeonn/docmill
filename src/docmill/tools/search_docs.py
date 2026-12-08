@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from docmill.index.chunks import ChunkError, document_chunks
 from docmill.index.embedders import Embedder, EmbedderError, get_embedder
 from docmill.index.store import FileState, StoredChunk, StoreError, store_session
 from docmill.runlog import current_run_id, new_run_id
@@ -118,6 +119,15 @@ def _excerpt(text: str, query_tokens: Sequence[str]) -> str:
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
+def _parsable(path: Path, data: bytes) -> bool:
+    """색인 대상이 될 수 있는 파일인가 (파싱 실패 파일은 index_workspace가 건너뛴다)."""
+    try:
+        document_chunks(path, data)
+    except ChunkError:
+        return False
+    return True
+
+
 def is_current(root: Path, embedder: Embedder, indexed: dict[str, FileState]) -> bool:
     """색인한 파일 목록·해시·임베더가 작업 폴더의 현재 문서와 같은지 확인한다."""
     if not indexed:
@@ -125,13 +135,17 @@ def is_current(root: Path, embedder: Embedder, indexed: dict[str, FileState]) ->
     scan = scan_workspace(root)
     for rel, path in scan.files.items():
         try:
-            digest = hashlib.sha256(_read_snapshot(root, path)).hexdigest()
+            data = _read_snapshot(root, path)
         except OSError:
             # index_workspace also skips unreadable files, so they stay unindexed
             if rel in indexed:
                 return False
             continue
-        if indexed.get(rel) != FileState(digest, embedder.name):
+        digest = hashlib.sha256(data).hexdigest()
+        if indexed.get(rel) == FileState(digest, embedder.name):
+            continue
+        # an unindexed file that fails to parse was skipped by index_workspace
+        if rel in indexed or _parsable(path, data):
             return False
     return set(indexed) <= set(scan.files)
 
