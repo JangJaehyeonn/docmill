@@ -43,18 +43,11 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
 _LIMIT = re.compile(r"(\d+|한|두|세|네|다섯)\s*(?:장|쪽|페이지|슬라이드|p\b)")
 _LONG_WORDS = ("너무 길", "길다", "길어", "줄여", "분량", "간결", "짧게")
-# 장 수를 직접 적은 상한 표현 ('3장 넘기지 마세요', '2장 이내로', '5페이지 이하')
-_LIMIT_WORDS = (
-    "넘기지",
-    "넘지",
-    "넘으면",
-    "넘기면",
-    "이내",
-    "이하",
-    "안으로",
-    "내로",
-    "까지만",
-    "초과",
+# 장 수 바로 뒤에 상한 표현이 붙어야 분량 제한이다 ('3장 넘기지 마세요', '5페이지 이하로').
+# '3장 표에서 10% 이하'처럼 장 수와 상한 표현이 떨어져 있으면 분량 제한이 아니다.
+_BOUNDED_LIMIT = re.compile(
+    r"(\d+|한|두|세|네|다섯)\s*(?:장|쪽|페이지|슬라이드|p\b)\s*(?:은|는|을|를|이|가)?\s*"
+    r"(?:넘기지|넘지|넘으면|넘기면|넘어가지|이내|이하|안으로|내로|까지|초과)"
 )
 _EVIDENCE_WORDS = ("근거", "출처", "어디서", "왜 이")
 _CONCLUSION_WORDS = ("결론", "두괄", "요점", "핵심")
@@ -111,21 +104,30 @@ def _file_comments(raw: str) -> list[str]:
 # ── 규칙 뽑기 ────────────────────────────────────────────────────────────
 
 
+def _count(word: str) -> int:
+    return int(word) if word.isdigit() else _KOREAN_COUNTS[word]
+
+
+def _comment_limit(comment: str) -> int | None:
+    """코멘트 하나가 말하는 장 수 상한. 상한 표현에 붙은 장 수가 있으면 그것만 쓴다."""
+    bounded = [_count(m.group(1)) for m in _BOUNDED_LIMIT.finditer(comment)]
+    if bounded:
+        return min(bounded)
+    found = [_count(m.group(1)) for m in _LIMIT.finditer(comment)]
+    return min(found) if found else None
+
+
 def _length_limit(comments: list[str]) -> int:
-    """코멘트에 적힌 장 수 중 가장 작은 값. 없으면 기본값."""
-    found: list[int] = []
-    for comment in comments:
-        for m in _LIMIT.finditer(comment):
-            word = m.group(1)
-            found.append(int(word) if word.isdigit() else _KOREAN_COUNTS[word])
-    return max(1, min(found)) if found else DEFAULT_LIMIT
+    """코멘트들이 말하는 장 수 상한 중 가장 작은 값. 없으면 기본값."""
+    limits = [n for n in (_comment_limit(c) for c in comments) if n is not None]
+    return max(1, min(limits)) if limits else DEFAULT_LIMIT
 
 
 def _is_length_comment(comment: str) -> bool:
     """분량을 지적한 코멘트인지 ('너무 길다' 류, 또는 장 수와 상한 표현이 함께 있음)."""
     if any(w in comment for w in _LONG_WORDS):
         return True
-    return bool(_LIMIT.search(comment)) and any(w in comment for w in _LIMIT_WORDS)
+    return bool(_BOUNDED_LIMIT.search(comment))
 
 
 def derive_rules(comments: list[str]) -> list[dict[str, Any]]:
