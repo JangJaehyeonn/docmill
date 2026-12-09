@@ -45,11 +45,27 @@ docmill bundle export --dry-run                  # 넣을 이미지·모델과 �
 docmill bundle export --out docmill-bundle       # 이미지·모델을 폴더 하나로 묶기
 ```
 
+서버에서 기본(`bge-m3`·`qwen2.5:7b`)이 아닌 모델을 쓰려면(`DOCMILL_LLM=ollama:llama3` 등) 서버가 쓸 모델을
+**모두** `--model`로 지정합니다. `--model`을 하나라도 주면 기본 목록을 대체하므로 임베딩 모델도 함께 적어야 합니다.
+
+```bash
+docmill bundle export --out docmill-bundle --model bge-m3:latest --model llama3:latest
+```
+
 폴더를 서버로 옮긴 뒤:
 
 ```bash
-docmill bundle import docmill-bundle             # 해시 확인 → docker load → 모델 복사
+docmill bundle import docmill-bundle             # 해시 확인 → docker load → 모델 복사 (저장소 루트에서 실행)
 docker compose -f deploy/onprem/compose.yaml up -d --wait --no-build   # 불러온 이미지를 쓰고 빌드하지 않는다
+```
+
+import는 기본으로 `deploy/onprem/ollama-models/`(저장소 루트 기준)에 모델을 복사하고, compose도 같은 폴더를 붙입니다.
+`DOCMILL_OLLAMA_MODELS`로 다른 폴더를 쓰려면 **절대 경로**로 지정하세요. 상대 경로는 import는 실행한 폴더 기준,
+compose는 `deploy/onprem/` 기준으로 풀려서 서로 다른 폴더를 보게 됩니다. `--models-dir`을 쓸 때도 compose가 붙이는 폴더의 절대 경로를 줍니다.
+
+```bash
+export DOCMILL_OLLAMA_MODELS=/srv/docmill/ollama-models
+docmill bundle import docmill-bundle --models-dir "$DOCMILL_OLLAMA_MODELS"
 ```
 
 `bundle.json`에 이미지·모델 다이제스트와 모든 파일의 sha256이 있고, import가 먼저 이를 확인합니다.
@@ -70,21 +86,34 @@ docker compose -f deploy/onprem/compose.yaml logs docmill
 ## 백업과 복구
 
 백업할 것은 PostgreSQL(색인), `docmill-data` 볼륨(레시피·실행 기록), 작업 폴더입니다.
+`docmill-data`의 SQLite 실행 기록은 도구를 부를 때마다 쓰이므로, 볼륨을 묶는 동안에는 docmill을 잠깐 멈춥니다.
 
 ```bash
-docker compose -f deploy/onprem/compose.yaml exec -T postgres \
-  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql
-# 실행 중인 docmill 컨테이너의 /data에 붙은 실제 볼륨 이름을 찾는다 (compose 프로젝트 이름에 따라 달라진다)
-DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
-  "$(docker compose -f deploy/onprem/compose.yaml ps -q docmill)")"
+COMPOSE="docker compose -f deploy/onprem/compose.yaml"
+# 컨테이너가 떠 있을 때 볼륨 이름과 postgres 이미지를 먼저 구한다 (compose 프로젝트 이름에 따라 달라진다)
+DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$($COMPOSE ps -q docmill)")"
 test -n "$DATA_VOLUME" || { echo "docmill-data 볼륨을 찾지 못했습니다" >&2; exit 1; }
-# 번들에 이미 들어 있는 postgres 이미지(tar 포함)를 쓰므로 인터넷 없이도 동작한다
-PG_IMAGE="$(docker inspect -f '{{.Image}}' "$(docker compose -f deploy/onprem/compose.yaml ps -q postgres)")"
+# 번들에 이미 들어 있는 postgres 이미지를 쓰므로 인터넷 없이도 동작한다
+PG_IMAGE="$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q postgres)")"
+
+$COMPOSE exec -T postgres sh -c 'pg_dump --clean --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql   # 복구 때 기존 표를 지우고 되돌린다
+$COMPOSE stop docmill                      # 진행 중인 호출이 끝나고 SQLite 쓰기가 멈춘 뒤 묶는다
 docker run --rm --entrypoint tar -v "$DATA_VOLUME":/data -v "$PWD":/backup "$PG_IMAGE" \
   czf /backup/docmill-data.tgz -C /data .
+$COMPOSE start docmill
 ```
 
-복구는 새로 띄운 뒤 `psql ... < docmill-db.sql`로 되돌리고 데이터 볼륨을 같은 방식으로 풉니다.
+복구는 새로 띄운 서버에서 위와 같이 `COMPOSE`·`DATA_VOLUME`·`PG_IMAGE`를 구한 뒤 실행합니다.
+postgres 포트는 밖으로 열려 있지 않으므로 DB 복구는 postgres 컨테이너 안에서 합니다.
+
+```bash
+$COMPOSE exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docmill-db.sql
+$COMPOSE stop docmill
+docker run --rm --entrypoint sh -v "$DATA_VOLUME":/data -v "$PWD":/backup "$PG_IMAGE" \
+  -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; tar xzf /backup/docmill-data.tgz -C /data'
+$COMPOSE start docmill
+```
+
 색인은 `index_workspace`로 다시 만들 수 있으므로 DB 백업을 못 했다면 재색인으로 복구해도 됩니다.
 
 ## 업데이트
