@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEvent,
+  sourceRef,
   canTranslate,
   formatPreflight,
   isCompareTool,
@@ -65,6 +66,20 @@ describe("applyEvent", () => {
     items = applyEvent(items, { type: "assistant", text: "끝" }, 4);
     expect(items.map((i) => i.kind)).toEqual(["user", "tool", "assistant"]);
     expect(items[1]).toMatchObject({ result: "ok" });
+  });
+});
+
+describe("sources (FR-61)", () => {
+  const src = { path: "인사/휴가.docx", label: "2번째 문단", excerpt: "연차 15일", target: null };
+  it("출처 이벤트를 출처 항목으로 쌓고, 빈 출처는 무시한다", () => {
+    expect(applyEvent([], { type: "sources", sources: [src] }, 1)).toEqual([
+      { kind: "sources", id: 1, sources: [src] },
+    ]);
+    expect(applyEvent([], { type: "sources", sources: [] }, 1)).toEqual([]);
+  });
+  it("출처를 원본 강조용 문장 출처로 바꾼다", () => {
+    expect(sourceRef(src)).toEqual({ text: "연차 15일", source: "인사/휴가.docx", label: "2번째 문단", target: null });
+    expect(sourceRef({ ...src, excerpt: "" }).text).toBe("2번째 문단");
   });
 });
 

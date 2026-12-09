@@ -1,6 +1,17 @@
+import type { HwpTarget, SentenceRef } from "./sentences";
+
+/** 답의 근거 출처 하나 (서버가 `docmill agent` result 이벤트에서 꺼낸다, FR-61). */
+export interface ChatSource {
+  path: string;
+  label: string;
+  excerpt: string;
+  target: HwpTarget | null;
+}
+
 /** 채팅 화면에 쌓이는 항목. */
 export type ChatItem =
   | { kind: "user"; id: number; text: string }
+  | { kind: "sources"; id: number; sources: ChatSource[] }
   | { kind: "tool"; id: number; toolId: string; name: string; result?: string }
   | { kind: "assistant"; id: number; text: string }
   | {
@@ -18,6 +29,7 @@ export type PreviewStatus = "pending" | "working" | "applied";
 /** 서버가 흘려보내는 채팅 이벤트 (studio/src/server/chat.ts 와 같은 모양). */
 export type ChatEvent =
   | { type: "tool"; id: string; name: string; input: unknown }
+  | { type: "sources"; sources: ChatSource[] }
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
   | { type: "assistant"; text: string }
@@ -94,7 +106,20 @@ export function applyEvent(items: ChatItem[], event: ChatEvent, nextId: number):
   if (event.type === "assistant") {
     return [...items, { kind: "assistant", id: nextId, text: event.text }];
   }
+  if (event.type === "sources" && event.sources.length > 0) {
+    return [...items, { kind: "sources", id: nextId, sources: event.sources }];
+  }
   return items;
+}
+
+/** 출처를 눌렀을 때 원본 탭에서 강조할 근거 (문장 출처와 같은 동작을 쓴다). */
+export function sourceRef(source: ChatSource): SentenceRef {
+  return {
+    text: source.excerpt || source.label,
+    source: source.path,
+    label: source.label,
+    target: source.target,
+  };
 }
 
 /** NDJSON 조각을 줄 단위 이벤트로 나눈다. 끝의 덜 온 줄은 `rest` 로 돌려준다. */

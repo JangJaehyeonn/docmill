@@ -56,6 +56,33 @@ def suggest(path: str = typer.Argument(..., help="제안을 받을 문서 경로
     typer.echo(suggest_actions(path))
 
 
+@app.command("agent")
+def agent_command(
+    question: str = typer.Argument("", help="질문 (없으면 표준 입력에서 읽는다)"),
+    workspace: str = typer.Option(
+        "", "--workspace", help="작업 폴더 (없으면 DOCMILL_STUDIO_WORKSPACE·현재 폴더)"
+    ),
+) -> None:
+    """질문에 작업 폴더 문서를 근거로 답하고 stream-json으로 출력합니다. FR-61.
+
+    studio 채팅에 `DOCMILL_STUDIO_AGENT_CMD="docmill agent"`로 붙여 쓴다.
+    """
+    import sys
+
+    from docmill.agent import json_line, run_agent
+
+    for stream in (sys.stdin, sys.stdout):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+
+    def emit(event: dict[str, Any]) -> None:
+        sys.stdout.write(json_line(event) + "\n")
+        sys.stdout.flush()
+
+    prompt = question or sys.stdin.read()
+    run_agent(prompt, emit, workspace or None)
+
+
 @app.command("similar")
 def similar_command(
     workspace: str = typer.Argument(..., help="작업 폴더"),

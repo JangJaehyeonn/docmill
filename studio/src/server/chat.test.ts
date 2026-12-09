@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
-import { agentEnv, buildPrompt, extractPaths, parseLine, runAgent, type ChatEvent } from "./chat";
+import { agentEnv, buildPrompt, extractPaths, parseLine, parseSources, runAgent, type ChatEvent } from "./chat";
 
 describe("agentEnv", () => {
   it("API 키 계열 환경 변수를 뺀다", () => {
@@ -55,6 +55,41 @@ describe("parseLine", () => {
     ]);
     expect(parseLine(text)).toEqual([{ type: "assistant", text: "끝" }]);
     expect(parseLine("깨진 줄")).toEqual([]);
+  });
+});
+
+describe("result 이벤트의 출처 (FR-61)", () => {
+  it("sources 를 출처 이벤트로 바꾼다", () => {
+    const line = JSON.stringify({
+      type: "result",
+      result: "답",
+      sources: [
+        { path: "휴가규정.docx", location: { paragraph: 0, paragraph_end: 2 }, label: "1~3번째 문단", excerpt: "연차" },
+        { path: "a.hwp", location: { paragraph: 1, hwp: { section: 0, paragraph: 1, length: 5 } } },
+      ],
+    });
+    expect(parseLine(line)).toEqual([
+      {
+        type: "sources",
+        sources: [
+          { path: "휴가규정.docx", label: "1~3번째 문단", excerpt: "연차", target: null },
+          { path: "a.hwp", label: "2번째 문단", excerpt: "", target: { section: 0, paragraph: 1, length: 5 } },
+        ],
+      },
+    ]);
+  });
+  it("출처가 없거나 작업 폴더 밖 경로면 이벤트를 내지 않는다", () => {
+    expect(parseLine(JSON.stringify({ type: "result", result: "답" }))).toEqual([]);
+    expect(parseSources([{ path: "/etc/passwd" }, { path: "../x.docx" }, { path: "" }, 3, null])).toEqual([]);
+    expect(parseSources("x")).toEqual([]);
+    expect(parseSources([{ path: "인사/휴가.docx", location: "x" }])).toEqual([
+      { path: "인사/휴가.docx", label: "위치 정보 없음", excerpt: "", target: null },
+    ]);
+  });
+  it("에이전트가 준 POSIX 경로를 바꾸지 않는다 (역슬래시가 든 파일 이름)", () => {
+    expect(parseSources([{ path: "인사\\휴가.docx" }])).toEqual([
+      { path: "인사\\휴가.docx", label: "위치 정보 없음", excerpt: "", target: null },
+    ]);
   });
 });
 

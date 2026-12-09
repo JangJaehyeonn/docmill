@@ -993,6 +993,7 @@ export function App() {
           active={tabState.active}
           onPaths={onAgentPaths}
           onSave={save}
+          onSource={(ref) => void showSource(ref)}
         />
       </div>
     </div>
