@@ -78,8 +78,10 @@ docker compose -f deploy/onprem/compose.yaml exec -T postgres \
 DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
   "$(docker compose -f deploy/onprem/compose.yaml ps -q docmill)")"
 test -n "$DATA_VOLUME" || { echo "docmill-data 볼륨을 찾지 못했습니다" >&2; exit 1; }
-docker run --rm -v "$DATA_VOLUME":/data -v "$PWD":/backup alpine \
-  tar czf /backup/docmill-data.tgz -C /data .
+# 번들에 이미 들어 있는 postgres 이미지(tar 포함)를 쓰므로 인터넷 없이도 동작한다
+PG_IMAGE="$(docker inspect -f '{{.Image}}' "$(docker compose -f deploy/onprem/compose.yaml ps -q postgres)")"
+docker run --rm --entrypoint tar -v "$DATA_VOLUME":/data -v "$PWD":/backup "$PG_IMAGE" \
+  czf /backup/docmill-data.tgz -C /data .
 ```
 
 복구는 새로 띄운 뒤 `psql ... < docmill-db.sql`로 되돌리고 데이터 볼륨을 같은 방식으로 풉니다.
