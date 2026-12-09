@@ -43,6 +43,19 @@ _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _KOREAN_COUNTS = {"한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
 _LIMIT = re.compile(r"(\d+|한|두|세|네|다섯)\s*(?:장|쪽|페이지|슬라이드|p\b)")
 _LONG_WORDS = ("너무 길", "길다", "길어", "줄여", "분량", "간결", "짧게")
+# 장 수를 직접 적은 상한 표현 ('3장 넘기지 마세요', '2장 이내로', '5페이지 이하')
+_LIMIT_WORDS = (
+    "넘기지",
+    "넘지",
+    "넘으면",
+    "넘기면",
+    "이내",
+    "이하",
+    "안으로",
+    "내로",
+    "까지만",
+    "초과",
+)
 _EVIDENCE_WORDS = ("근거", "출처", "어디서", "왜 이")
 _CONCLUSION_WORDS = ("결론", "두괄", "요점", "핵심")
 _CONCLUSION_HINTS = ("뒤", "먼저", "앞", "위로", "두괄", "마지막")
@@ -108,10 +121,17 @@ def _length_limit(comments: list[str]) -> int:
     return max(1, min(found)) if found else DEFAULT_LIMIT
 
 
+def _is_length_comment(comment: str) -> bool:
+    """분량을 지적한 코멘트인지 ('너무 길다' 류, 또는 장 수와 상한 표현이 함께 있음)."""
+    if any(w in comment for w in _LONG_WORDS):
+        return True
+    return bool(_LIMIT.search(comment)) and any(w in comment for w in _LIMIT_WORDS)
+
+
 def derive_rules(comments: list[str]) -> list[dict[str, Any]]:
     """코멘트 목록에서 규칙을 뽑는다. 종류 순서는 길이·근거·결론 위치로 고정이다."""
     rules: list[dict[str, Any]] = []
-    long_ = [c for c in comments if any(w in c for w in _LONG_WORDS)]
+    long_ = [c for c in comments if _is_length_comment(c)]
     if long_:
         rules.append({"kind": LENGTH, "limit": _length_limit(long_), "source": long_[0]})
     evidence = [c for c in comments if any(w in c for w in _EVIDENCE_WORDS)]
