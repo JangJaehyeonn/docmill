@@ -12,7 +12,7 @@ spec:
   selector:
     matchLabels:
       app.kubernetes.io/name: docmill
-      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
   template:
     metadata:
       labels:
@@ -35,13 +35,14 @@ spec:
                   name: {{ include "docmill.tokenSecret" . }}
                   key: token
             {{- if .Values.postgres.enabled }}
-            - name: POSTGRES_PASSWORD
+            # 비밀번호는 주소에 넣지 않고 libpq 표준 변수 PGPASSWORD로 넘긴다 (특수문자를 인코딩할 필요가 없다)
+            - name: PGPASSWORD
               valueFrom:
                 secretKeyRef:
                   name: {{ include "docmill.pgSecret" . }}
                   key: password
             - name: DOCMILL_DATABASE_URL
-              value: "postgresql://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@{{ include "docmill.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}"
+              value: "postgresql://{{ .Values.postgres.user }}@{{ include "docmill.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}"
             {{- else if .Values.postgres.externalUrl }}
             - name: DOCMILL_DATABASE_URL
               value: {{ .Values.postgres.externalUrl | quote }}
@@ -95,7 +96,7 @@ spec:
   type: {{ .Values.service.type }}
   selector:
     app.kubernetes.io/name: docmill
-    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
   ports:
     - name: http
       port: {{ .Values.service.port }}

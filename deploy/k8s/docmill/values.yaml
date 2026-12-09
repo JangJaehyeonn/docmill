@@ -51,6 +51,8 @@ postgres:
 ollama:
   enabled: true
   image: ollama/ollama:0.5.7
+  # 설치·업그레이드 때 models의 ollama: 모델을 받아 두는 Job (이미 있으면 건너뛴다). 오프라인이면 false로 두고 모델을 미리 넣는다
+  pullModels: true
   # enabled=false일 때 쓸 바깥 Ollama 주소 (예: http://ollama.example:11434)
   externalUrl: ""
   storage:
