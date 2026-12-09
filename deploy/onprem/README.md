@@ -42,7 +42,7 @@ docmill bundle export --out docmill-bundle       # 이미지·모델을 폴더 �
 
 ```bash
 docmill bundle import docmill-bundle             # 해시 확인 → docker load → 모델 복사
-docker compose -f deploy/onprem/compose.yaml up -d --wait
+docker compose -f deploy/onprem/compose.yaml up -d --wait --no-build   # 불러온 이미지를 쓰고 빌드하지 않는다
 ```
 
 `bundle.json`에 이미지·모델 다이제스트와 모든 파일의 sha256이 있고, import가 먼저 이를 확인합니다.

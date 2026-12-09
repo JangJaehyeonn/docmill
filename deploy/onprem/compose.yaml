@@ -67,6 +67,9 @@ services:
     image: ${DOCMILL_IMAGE:-docmill-onprem:local}
     build:
       context: ../..
+    # 소스가 바뀌면 낡은 로컬 이미지를 쓰지 않도록 항상 다시 빌드한다 (레이어 캐시로 빠르다).
+    # 번들로 이미지를 가져온 서버는 DOCMILL_IMAGE를 지정하고 `up --no-build`를 쓴다.
+    pull_policy: build
     restart: unless-stopped
     depends_on:
       postgres:
