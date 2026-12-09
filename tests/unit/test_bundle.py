@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -102,3 +103,50 @@ def test_search_docs_reexported_from_search_module() -> None:
     from docmill.tools import search, search_docs
 
     assert search.search_docs is search_docs.search_docs
+
+
+def test_plan_includes_local_docmill_image_id() -> None:
+    image_id = "sha256:" + "d" * 64
+    data = bundle.plan(fetch=fake_fetch, inspect=lambda ref: image_id)
+    assert data["images"][-1] == {"ref": bundle.DEFAULT_DOCMILL_IMAGE, "digest": image_id}
+    assert f"{bundle.DEFAULT_DOCMILL_IMAGE}  {image_id}" in bundle.format_plan(data)
+
+
+def test_plan_without_local_docmill_image() -> None:
+    data = bundle.plan(fetch=fake_fetch, inspect=lambda ref: None)
+    assert data["images"][-1]["digest"] is None
+    assert "docker build" in bundle.format_plan(data)
+
+
+def _chunks(*parts: bytes) -> bundle.Stream:
+    def stream(url: str) -> Iterator[bytes]:
+        yield from parts
+
+    return stream
+
+
+def test_download_blob_streams_and_verifies(tmp_path: Path) -> None:
+    parts = (b"a" * 10, b"b" * 10)
+    digest = "sha256:" + hashlib.sha256(b"".join(parts)).hexdigest()
+    dest = tmp_path / "blob"
+    bundle._download_blob("m", digest, dest, _chunks(*parts))
+    assert dest.read_bytes() == b"".join(parts)
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_download_blob_hash_mismatch_leaves_no_file(tmp_path: Path) -> None:
+    dest = tmp_path / "blob"
+    with pytest.raises(bundle.BundleError):
+        bundle._download_blob("m", DIGEST, dest, _chunks(b"wrong"))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_pull_pinned_uses_digest_then_tags(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(bundle, "_run", lambda *cmd: calls.append(cmd) or "")
+    bundle._pull_pinned("pgvector/pgvector:pg16", DIGEST)
+    pinned = f"pgvector/pgvector@{DIGEST}"
+    assert calls == [
+        ("docker", "pull", pinned),
+        ("docker", "tag", pinned, "pgvector/pgvector:pg16"),
+    ]

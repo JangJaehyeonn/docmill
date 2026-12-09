@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,9 @@ class BundleError(Exception):
 
 
 Fetch = Callable[[str, dict[str, str]], tuple[dict[str, str], bytes]]
+Stream = Callable[[str], Iterator[bytes]]
+Inspect = Callable[[str], str | None]
+CHUNK = 1 << 20
 
 
 def http_fetch(url: str, headers: dict[str, str]) -> tuple[dict[str, str], bytes]:
@@ -53,6 +56,33 @@ def http_fetch(url: str, headers: dict[str, str]) -> tuple[dict[str, str], bytes
             return {k.lower(): v for k, v in resp.headers.items()}, resp.read()
     except (urllib.error.URLError, OSError) as exc:
         raise BundleError(f"레지스트리에 연결하지 못했습니다: {url} ({exc})") from exc
+
+
+def http_stream(url: str) -> Iterator[bytes]:
+    """GET 응답 본문을 1MiB 조각으로 내보낸다 (큰 모델 파일을 메모리에 다 올리지 않는다)."""
+    req = urllib.request.Request(url)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            while chunk := resp.read(CHUNK):
+                yield chunk
+    except (urllib.error.URLError, OSError) as exc:
+        raise BundleError(f"레지스트리에 연결하지 못했습니다: {url} ({exc})") from exc
+
+
+def local_image_id(ref: str) -> str | None:
+    """로컬 Docker 이미지 ID(`sha256:...`). 이미지가 없거나 Docker를 쓸 수 없으면 None."""
+    try:
+        proc = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", ref],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    out = proc.stdout.strip()
+    return out if proc.returncode == 0 and out.startswith("sha256:") else None
 
 
 def split_model(name: str) -> tuple[str, str]:
@@ -85,12 +115,17 @@ def plan(
     models: tuple[str, ...] = DEFAULT_MODELS,
     fetch: Fetch = http_fetch,
     docmill_image: str | None = None,
+    inspect: Inspect = local_image_id,
 ) -> dict[str, Any]:
-    """묶을 이미지·모델 목록과 다이제스트. 같은 입력이면 같은 순서로 나온다."""
+    """묶을 이미지·모델 목록과 다이제스트. 같은 입력이면 같은 순서로 나온다.
+
+    docmill 이미지는 레지스트리가 아니라 로컬에서 빌드하므로 로컬 이미지 ID를 다이제스트로 쓴다.
+    """
     images: list[dict[str, str | None]] = [
         {"ref": ref, "digest": image_digest(ref, fetch)} for ref in PULLED_IMAGES
     ]
-    images.append({"ref": docmill_image or DEFAULT_DOCMILL_IMAGE, "digest": None})
+    ref = docmill_image or DEFAULT_DOCMILL_IMAGE
+    images.append({"ref": ref, "digest": inspect(ref)})
     return {
         "images": images,
         "models": [{"name": m, "digest": model_manifest(m, fetch)[0]} for m in models],
@@ -101,7 +136,8 @@ def format_plan(data: dict[str, Any]) -> str:
     """`plan` 결과를 사람이 읽는 줄로 만든다."""
     lines = ["[이미지]"]
     for img in data["images"]:
-        lines.append(f"  {img['ref']}  {img['digest'] or '(내보낼 때 빌드한 이미지 ID로 기록)'}")
+        digest = img["digest"] or "(로컬에 없음: 먼저 docker build로 만드세요)"
+        lines.append(f"  {img['ref']}  {digest}")
     lines.append("[모델]")
     lines.extend(f"  {m['name']}  {m['digest']}" for m in data["models"])
     return "\n".join(lines)
@@ -125,14 +161,33 @@ def _run(*cmd: str) -> str:
     return proc.stdout
 
 
-def _download_blob(base: str, digest: str, dest: Path, fetch: Fetch) -> None:
-    _, body = fetch(f"{OLLAMA_REGISTRY}/{base}/blobs/{digest}", {})
-    if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
-        raise BundleError(f"모델 파일 해시가 맞지 않습니다: {digest}")
-    dest.write_bytes(body)
+def _download_blob(base: str, digest: str, dest: Path, stream: Stream) -> None:
+    """블롭을 조각으로 임시 파일에 쓰며 해시를 확인하고, 맞을 때만 `dest`로 확정한다."""
+    part = dest.with_name(dest.name + ".part")
+    h = hashlib.sha256()
+    try:
+        with part.open("wb") as f:
+            for chunk in stream(f"{OLLAMA_REGISTRY}/{base}/blobs/{digest}"):
+                h.update(chunk)
+                f.write(chunk)
+        if "sha256:" + h.hexdigest() != digest:
+            raise BundleError(f"모델 파일 해시가 맞지 않습니다: {digest}")
+        part.replace(dest)
+    finally:
+        part.unlink(missing_ok=True)
 
 
-def _export_model(name: str, out: Path, fetch: Fetch) -> str:
+def _pull_pinned(ref: str, digest: str) -> None:
+    """`plan`에서 조회한 다이제스트로 받고 compose가 쓰는 태그를 붙인다.
+
+    그사이 태그가 바뀌어도 `bundle.json`에 적힌 다이제스트와 같은 이미지를 저장한다.
+    """
+    pinned = f"{ref.partition(':')[0]}@{digest}"
+    _run("docker", "pull", pinned)
+    _run("docker", "tag", pinned, ref)
+
+
+def _export_model(name: str, out: Path, fetch: Fetch, stream: Stream) -> str:
     base, tag = split_model(name)
     digest, body = model_manifest(name, fetch)
     manifest = json.loads(body)
@@ -141,7 +196,7 @@ def _export_model(name: str, out: Path, fetch: Fetch) -> str:
     layers = [manifest["config"], *manifest["layers"]]
     for layer in layers:
         d = str(layer["digest"])
-        _download_blob(base, d, blobs / d.replace(":", "-"), fetch)
+        _download_blob(base, d, blobs / d.replace(":", "-"), stream)
     mdir = out / "models" / "manifests" / OLLAMA_HOST_DIR / base
     mdir.mkdir(parents=True, exist_ok=True)
     (mdir / tag).write_bytes(body)
@@ -153,20 +208,22 @@ def export_bundle(
     models: tuple[str, ...] = DEFAULT_MODELS,
     docmill_image: str | None = None,
     fetch: Fetch = http_fetch,
+    stream: Stream = http_stream,
 ) -> dict[str, Any]:
     """이미지와 모델을 `out` 폴더에 묶고 `bundle.json`에 다이제스트와 파일 해시를 적는다."""
     image = docmill_image or DEFAULT_DOCMILL_IMAGE
     data = plan(models, fetch, image)
     out.mkdir(parents=True, exist_ok=True)
     refs = [i["ref"] for i in data["images"]]
-    for ref in PULLED_IMAGES:
-        _run("docker", "pull", ref)
-    data["images"][-1]["digest"] = _run(
-        "docker", "image", "inspect", "-f", "{{.Id}}", image
-    ).strip()
+    for entry in data["images"][: len(PULLED_IMAGES)]:
+        _pull_pinned(entry["ref"], entry["digest"])
+    image_id = local_image_id(image)
+    if image_id is None:
+        raise BundleError(f"docmill 이미지가 없습니다. 먼저 빌드하세요: docker build -t {image} .")
+    data["images"][-1]["digest"] = image_id
     _run("docker", "save", "-o", str(out / IMAGES_TAR), *refs)
     for m, entry in zip(models, data["models"], strict=True):
-        entry["digest"] = _export_model(m, out, fetch)
+        entry["digest"] = _export_model(m, out, fetch, stream)
     files = {
         p.relative_to(out).as_posix(): _sha256_file(p)
         for p in sorted(out.rglob("*"))
