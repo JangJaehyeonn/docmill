@@ -1,0 +1,6 @@
+apiVersion: v2
+name: docmill
+description: docmill MCP 서버 + PostgreSQL(pgvector) + Ollama (FR-64)
+type: application
+version: 0.1.0
+appVersion: "latest"

@@ -1,0 +1,102 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "docmill.fullname" . }}
+  labels:
+    app.kubernetes.io/name: docmill
+    {{- include "docmill.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: docmill
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: docmill
+        {{- include "docmill.labels" . | nindent 8 }}
+    spec:
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: docmill
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: 8000
+          env:
+            - name: DOCMILL_HTTP_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "docmill.tokenSecret" . }}
+                  key: token
+            {{- if .Values.postgres.enabled }}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "docmill.pgSecret" . }}
+                  key: password
+            - name: DOCMILL_DATABASE_URL
+              value: "postgresql://{{ .Values.postgres.user }}:$(POSTGRES_PASSWORD)@{{ include "docmill.fullname" . }}-postgres:5432/{{ .Values.postgres.database }}"
+            {{- else if .Values.postgres.externalUrl }}
+            - name: DOCMILL_DATABASE_URL
+              value: {{ .Values.postgres.externalUrl | quote }}
+            {{- end }}
+            {{- with (include "docmill.ollamaUrl" .) }}
+            - name: DOCMILL_OLLAMA_URL
+              value: {{ . | quote }}
+            {{- end }}
+            - name: DOCMILL_EMBEDDER
+              value: {{ .Values.models.embedder | quote }}
+            - name: DOCMILL_LLM
+              value: {{ .Values.models.llm | quote }}
+            - name: DOCMILL_STUDIO_WORKSPACE
+              value: {{ .Values.workspace.mountPath | quote }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: workspace
+              mountPath: {{ .Values.workspace.mountPath }}
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: {{ include "docmill.fullname" . }}-workspace
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ include "docmill.fullname" . }}-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "docmill.fullname" . }}
+  labels:
+    {{- include "docmill.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app.kubernetes.io/name: docmill
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http

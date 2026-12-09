@@ -1,0 +1,58 @@
+# docmill Helm 차트 기본값 (FR-64)
+image:
+  repository: ghcr.io/jangjaehyeonn/docmill
+  tag: latest
+  pullPolicy: IfNotPresent
+
+auth:
+  # 필수. 저장소에 올리지 않는다: --set auth.token=... 또는 existingSecret 사용
+  token: ""
+  # 이미 있는 Secret 이름 (키: token). 지정하면 token 값은 무시한다
+  existingSecret: ""
+
+# 작업 폴더 (PersistentVolumeClaim)
+workspace:
+  size: 5Gi
+  storageClass: ""
+  mountPath: /workspace
+
+# docmill 실행 기록·레시피 (/data)
+data:
+  size: 1Gi
+  storageClass: ""
+
+models:
+  embedder: "ollama:bge-m3"
+  llm: "ollama:qwen2.5:7b"
+
+podSecurityContext:
+  fsGroup: 1000
+
+service:
+  type: ClusterIP
+  port: 8000
+
+resources: {}
+
+postgres:
+  enabled: true
+  image: pgvector/pgvector:pg16
+  user: docmill
+  database: docmill
+  password: docmill
+  # 이미 있는 Secret 이름 (키: password)
+  existingSecret: ""
+  # enabled=false일 때 쓸 바깥 DB 주소
+  externalUrl: ""
+  storage:
+    size: 5Gi
+    storageClass: ""
+
+ollama:
+  enabled: true
+  image: ollama/ollama:0.5.7
+  # enabled=false일 때 쓸 바깥 Ollama 주소 (예: http://ollama.example:11434)
+  externalUrl: ""
+  storage:
+    size: 20Gi
+    storageClass: ""
