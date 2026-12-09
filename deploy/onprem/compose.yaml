@@ -1,0 +1,115 @@
+# docmill 사내 설치 compose (FR-62)
+# docmill 원격 MCP 서버 + PostgreSQL(pgvector) + Ollama를 한 번에 띄운다.
+#
+# 사용법 (자세한 내용은 README.md):
+#   export DOCMILL_HTTP_TOKEN=...        # 필수. 저장소에 올리지 않는다
+#   export DOCMILL_WORKSPACE=/srv/docs   # 문서가 있는 작업 폴더 (기본 ./workspace)
+#   docker compose -f deploy/onprem/compose.yaml up -d --wait
+#
+# 네트워크: internal(인터넷 차단)에 모든 서비스가 붙는다.
+# public은 호스트 포트를 열고(docmill) 처음 모델을 받기 위한(ollama) 용도이며, 모델을 받아 둔 뒤에는 ollama의 public을 빼도 된다.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docmill}
+      POSTGRES_DB: ${POSTGRES_DB:-docmill}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docmill}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    restart: unless-stopped
+    volumes:
+      - ${DOCMILL_OLLAMA_MODELS:-./ollama-models}:/root/.ollama/models
+    networks: [internal, public]
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # 처음 실행 때 임베딩·답변 모델을 받아 둔다. 이미 있으면 바로 끝난다.
+  # DOCMILL_EMBEDDER·DOCMILL_LLM이 ollama:<모델>일 때만 그 모델을 받는다 (hash·fake면 받지 않는다).
+  ollama-pull:
+    image: ollama/ollama:0.5.7
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      DOCMILL_EMBEDDER: ${DOCMILL_EMBEDDER:-ollama:bge-m3}
+      DOCMILL_LLM: ${DOCMILL_LLM:-ollama:qwen2.5:7b}
+    volumes:
+      - ${DOCMILL_OLLAMA_MODELS:-./ollama-models}:/root/.ollama/models
+    networks: [internal, public]
+    entrypoint:
+      - sh
+      - -c
+      - |
+        for spec in "$$DOCMILL_EMBEDDER" "$$DOCMILL_LLM"; do
+          case "$$spec" in
+            ollama:?*)
+              model="$${spec#ollama:}"
+              # 번들로 가져온 모델이 있으면 원격 레지스트리에 묻지 않는다 (인터넷이 막힌 서버).
+              ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model" || exit 1 ;;
+          esac
+        done
+
+  docmill:
+    image: ${DOCMILL_IMAGE:-docmill-onprem:local}
+    build:
+      context: ../..
+    # 소스가 바뀌면 낡은 로컬 이미지를 쓰지 않도록 항상 다시 빌드한다 (레이어 캐시로 빠르다).
+    # 번들로 이미지를 가져온 서버는 DOCMILL_IMAGE를 지정하고 `up --no-build`를 쓴다.
+    pull_policy: build
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    environment:
+      DOCMILL_HTTP_TOKEN: ${DOCMILL_HTTP_TOKEN:?DOCMILL_HTTP_TOKEN을 설정하세요}
+      # URI 안의 비밀번호는 percent-encoding된 값이어야 한다. 비밀번호에 %·@·:·/·#·? 같은 문자가 있으면
+      # POSTGRES_PASSWORD_URLENCODED에 인코딩한 값을 넣는다 (README 참고). 없으면 POSTGRES_PASSWORD를 그대로 쓴다.
+      DOCMILL_DATABASE_URL: postgresql://${POSTGRES_USER:-docmill}:${POSTGRES_PASSWORD_URLENCODED:-${POSTGRES_PASSWORD:-docmill}}@postgres:5432/${POSTGRES_DB:-docmill}
+      DOCMILL_OLLAMA_URL: http://ollama:11434
+      DOCMILL_EMBEDDER: ${DOCMILL_EMBEDDER:-ollama:bge-m3}
+      DOCMILL_LLM: ${DOCMILL_LLM:-ollama:qwen2.5:7b}
+      DOCMILL_STUDIO_WORKSPACE: /workspace
+    ports:
+      - "${DOCMILL_HTTP_PORT:-8000}:8000"
+    volumes:
+      - ${DOCMILL_WORKSPACE:-./workspace}:/workspace
+      - docmill-data:/data
+    networks: [internal, public]
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)"
+      interval: 10s
+      timeout: 5s
+      start_period: 10s
+      retries: 6
+
+networks:
+  internal:
+    internal: true
+  public: {}
+
+volumes:
+  postgres-data: {}
+  docmill-data: {}
