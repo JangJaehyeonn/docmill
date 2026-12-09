@@ -86,32 +86,48 @@ docker compose -f deploy/onprem/compose.yaml logs docmill
 ## 백업과 복구
 
 백업할 것은 PostgreSQL(색인), `docmill-data` 볼륨(레시피·실행 기록), 작업 폴더입니다.
-`docmill-data`의 SQLite 실행 기록은 도구를 부를 때마다 쓰이므로, 볼륨을 묶는 동안에는 docmill을 잠깐 멈춥니다.
+두 백업이 같은 시점을 담도록 docmill을 멈춘 상태에서 DB와 볼륨을 함께 받습니다. 아래를 `backup.sh`로 저장해 저장소 루트에서 실행하세요.
+어느 단계든 실패하면 멈추고, 새 파일이 완성된 뒤에만 기존 백업을 바꾸며, 끝나면(실패해도) docmill을 다시 켭니다.
 
 ```bash
+#!/usr/bin/env bash
+set -euo pipefail
 COMPOSE="docker compose -f deploy/onprem/compose.yaml"
 # 컨테이너가 떠 있을 때 볼륨 이름과 postgres 이미지를 먼저 구한다 (compose 프로젝트 이름에 따라 달라진다)
 DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$($COMPOSE ps -q docmill)")"
 test -n "$DATA_VOLUME" || { echo "docmill-data 볼륨을 찾지 못했습니다" >&2; exit 1; }
-# 번들에 이미 들어 있는 postgres 이미지를 쓰므로 인터넷 없이도 동작한다
-PG_IMAGE="$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q postgres)")"
+PG_IMAGE="$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q postgres)")"   # 번들에 든 이미지라 인터넷이 필요 없다
 
-$COMPOSE exec -T postgres sh -c 'pg_dump --clean --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql   # 복구 때 기존 표를 지우고 되돌린다
-$COMPOSE stop docmill                      # 진행 중인 호출이 끝나고 SQLite 쓰기가 멈춘 뒤 묶는다
+$COMPOSE stop docmill                       # 진행 중인 호출이 끝나고 색인·실행 기록 쓰기가 멈춘다
+trap '$COMPOSE start docmill' EXIT          # 성공하든 실패하든 다시 켠다
+$COMPOSE exec -T postgres sh -c 'pg_dump --clean --if-exists -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql.tmp
 docker run --rm --entrypoint tar -v "$DATA_VOLUME":/data -v "$PWD":/backup "$PG_IMAGE" \
-  czf /backup/docmill-data.tgz -C /data .
-$COMPOSE start docmill
+  czf /backup/docmill-data.tgz.tmp -C /data .
+mv docmill-db.sql.tmp docmill-db.sql        # 둘 다 성공한 뒤에만 이전 백업을 바꾼다
+mv docmill-data.tgz.tmp docmill-data.tgz
+echo "백업 완료: docmill-db.sql, docmill-data.tgz"
 ```
 
-복구는 새로 띄운 서버에서 위와 같이 `COMPOSE`·`DATA_VOLUME`·`PG_IMAGE`를 구한 뒤 실행합니다.
-postgres 포트는 밖으로 열려 있지 않으므로 DB 복구는 postgres 컨테이너 안에서 합니다.
+복구는 새로 띄운 서버에서 아래를 `restore.sh`로 실행합니다. 백업 파일을 먼저 확인하고, docmill을 멈춘 뒤 DB와 볼륨을 되돌립니다.
+postgres 포트는 밖으로 열려 있지 않으므로 DB 복구는 postgres 컨테이너 안에서 하고, 한 트랜잭션으로 적용해 중간에 실패하면 원래대로 둡니다.
 
 ```bash
-$COMPOSE exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docmill-db.sql
-$COMPOSE stop docmill
-docker run --rm --entrypoint sh -v "$DATA_VOLUME":/data -v "$PWD":/backup "$PG_IMAGE" \
-  -c 'rm -rf /data/* /data/.[!.]* 2>/dev/null; tar xzf /backup/docmill-data.tgz -C /data'
-$COMPOSE start docmill
+#!/usr/bin/env bash
+set -euo pipefail
+COMPOSE="docker compose -f deploy/onprem/compose.yaml"
+DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$($COMPOSE ps -q docmill)")"
+test -n "$DATA_VOLUME" || { echo "docmill-data 볼륨을 찾지 못했습니다" >&2; exit 1; }
+PG_IMAGE="$(docker inspect -f '{{.Image}}' "$($COMPOSE ps -q postgres)")"
+
+test -s docmill-db.sql || { echo "docmill-db.sql이 없거나 비어 있습니다" >&2; exit 1; }
+tar tzf docmill-data.tgz > /dev/null        # 압축 파일이 온전한지 먼저 확인한다 (손상되면 여기서 멈춘다)
+
+$COMPOSE stop docmill                       # 복구 중에 색인이 새로 쓰이지 않게 한다
+trap '$COMPOSE start docmill' EXIT
+$COMPOSE exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 --single-transaction -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < docmill-db.sql
+docker run --rm --entrypoint sh -v "$DATA_VOLUME":/data -v "$PWD":/backup:ro "$PG_IMAGE" -c \
+  'set -e; tar tzf /backup/docmill-data.tgz > /dev/null; find /data -mindepth 1 -delete; tar xzf /backup/docmill-data.tgz -C /data'
+echo "복구 완료"
 ```
 
 색인은 `index_workspace`로 다시 만들 수 있으므로 DB 백업을 못 했다면 재색인으로 복구해도 됩니다.
