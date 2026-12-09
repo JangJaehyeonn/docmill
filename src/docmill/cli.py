@@ -496,8 +496,13 @@ _COMPARE_OPTION = typer.Option(
 )
 
 
-@app.command("eval")
+eval_app = typer.Typer(help="평가를 돌립니다.", invoke_without_command=True)
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.callback()
 def eval_tools(
+    ctx: typer.Context,
     model: str = typer.Option("claude-code", "--model", help="평가할 모델 (claude-code 또는 fake)"),
     date: str | None = typer.Option(None, "--date", help="보고서 날짜 (YYYY-MM-DD)"),
     scenarios: str = typer.Option("evals/scenarios", "--scenarios", help="시나리오 폴더"),
@@ -515,6 +520,8 @@ def eval_tools(
 
     from docmill import evals
 
+    if ctx.invoked_subcommand is not None:
+        return
     try:
         if compare is not None:
             before, after = (evals.load_report(Path(p)) for p in compare)
@@ -538,6 +545,31 @@ def eval_tools(
     except evals.EvalError as exc:
         typer.echo(f"실패({exc.step}): {exc.message}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+@eval_app.command("rag")
+def eval_rag(
+    questions: str = typer.Option("evals/rag/questions.json", "--questions", help="질문 파일"),
+    workspace: str = typer.Option("evals/rag/docs", "--workspace", help="평가용 문서 폴더"),
+    config: str = typer.Option("evals/rag/thresholds.json", "--config", help="기준값 설정 파일"),
+    top_k: int = typer.Option(5, "--top-k", help="질문마다 가져올 근거 수 (0이면 검색을 비운다)"),
+) -> None:
+    """검색·답변 품질을 지표 JSON으로 내고, 기준에 못 미치면 종료 코드 1을 냅니다. FR-63."""
+    import json
+    from pathlib import Path
+
+    from docmill import rageval
+
+    try:
+        report = rageval.run_eval(Path(questions), Path(workspace), Path(config), top_k)
+    except rageval.RagEvalError as exc:
+        typer.echo(f"실패({exc.step}): {exc.message}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(json.dumps(report, ensure_ascii=False, indent=2))
+    if not report["passed"]:
+        for line in report["failures"]:
+            typer.echo(f"기준 미달: {line}", err=True)
+        raise typer.Exit(code=1)
 
 
 bundle_app = typer.Typer(
