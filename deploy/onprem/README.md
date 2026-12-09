@@ -19,8 +19,15 @@
 ```bash
 export DOCMILL_HTTP_TOKEN="$(openssl rand -hex 24)"   # 필수. 없으면 compose가 시작되지 않는다
 export DOCMILL_WORKSPACE=/srv/docs                    # 문서 작업 폴더 (볼륨으로 붙는다)
-export POSTGRES_PASSWORD="바꾼-비밀번호"               # 기본값(docmill)은 바꾸는 것을 권장
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"    # 기본값(docmill)은 바꾸는 것을 권장
 docker compose -f deploy/onprem/compose.yaml up -d --wait
+```
+
+docmill은 `postgresql://사용자:비밀번호@postgres/...` 주소로 DB에 붙습니다. 비밀번호에 `%`·`@`·`:`·`/`·`#`·`?` 같은
+문자가 있으면 주소용으로 인코딩한 값을 함께 넣어 주세요 (위처럼 hex 비밀번호면 필요 없습니다).
+
+```bash
+export POSTGRES_PASSWORD_URLENCODED="$(python3 -c 'import os, urllib.parse; print(urllib.parse.quote(os.environ["POSTGRES_PASSWORD"], safe=""))')"
 ```
 
 처음 실행하면 `bge-m3`(임베딩)와 `qwen2.5:7b`(답변) 모델을 받습니다. 모델은 `DOCMILL_EMBEDDER`·`DOCMILL_LLM`
@@ -67,8 +74,12 @@ docker compose -f deploy/onprem/compose.yaml logs docmill
 ```bash
 docker compose -f deploy/onprem/compose.yaml exec -T postgres \
   sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql
-docker run --rm -v docmill-onprem_docmill-data:/data -v "$PWD":/backup alpine \
-  tar czf /backup/docmill-data.tgz -C /data .          # 프로젝트 이름이 다르면 볼륨 이름을 맞춘다
+# 실행 중인 docmill 컨테이너의 /data에 붙은 실제 볼륨 이름을 찾는다 (compose 프로젝트 이름에 따라 달라진다)
+DATA_VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' \
+  "$(docker compose -f deploy/onprem/compose.yaml ps -q docmill)")"
+test -n "$DATA_VOLUME" || { echo "docmill-data 볼륨을 찾지 못했습니다" >&2; exit 1; }
+docker run --rm -v "$DATA_VOLUME":/data -v "$PWD":/backup alpine \
+  tar czf /backup/docmill-data.tgz -C /data .
 ```
 
 복구는 새로 띄운 뒤 `psql ... < docmill-db.sql`로 되돌리고 데이터 볼륨을 같은 방식으로 풉니다.
@@ -76,4 +87,6 @@ docker run --rm -v docmill-onprem_docmill-data:/data -v "$PWD":/backup alpine \
 
 ## 업데이트
 
-새 이미지(또는 새 번들)를 준비하고 `docker compose -f deploy/onprem/compose.yaml up -d --wait`를 다시 실행합니다.
+- 소스로 설치한 서버: 저장소를 갱신하고 `docker compose -f deploy/onprem/compose.yaml up -d --wait`를 다시 실행합니다 (docmill 이미지를 다시 빌드합니다).
+- 번들로 설치한 서버: 새 번들을 `docmill bundle import`로 불러온 뒤
+  `docker compose -f deploy/onprem/compose.yaml up -d --wait --no-build`를 실행합니다. `--no-build`가 없으면 소스 빌드를 시도해 실패합니다.

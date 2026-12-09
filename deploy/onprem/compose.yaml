@@ -59,7 +59,10 @@ services:
       - |
         for spec in "$$DOCMILL_EMBEDDER" "$$DOCMILL_LLM"; do
           case "$$spec" in
-            ollama:?*) ollama pull "$${spec#ollama:}" || exit 1 ;;
+            ollama:?*)
+              model="$${spec#ollama:}"
+              # 번들로 가져온 모델이 있으면 원격 레지스트리에 묻지 않는다 (인터넷이 막힌 서버).
+              ollama show "$$model" >/dev/null 2>&1 || ollama pull "$$model" || exit 1 ;;
           esac
         done
 
@@ -78,7 +81,9 @@ services:
         condition: service_completed_successfully
     environment:
       DOCMILL_HTTP_TOKEN: ${DOCMILL_HTTP_TOKEN:?DOCMILL_HTTP_TOKEN을 설정하세요}
-      DOCMILL_DATABASE_URL: postgresql://${POSTGRES_USER:-docmill}:${POSTGRES_PASSWORD:-docmill}@postgres:5432/${POSTGRES_DB:-docmill}
+      # URI 안의 비밀번호는 percent-encoding된 값이어야 한다. 비밀번호에 %·@·:·/·#·? 같은 문자가 있으면
+      # POSTGRES_PASSWORD_URLENCODED에 인코딩한 값을 넣는다 (README 참고). 없으면 POSTGRES_PASSWORD를 그대로 쓴다.
+      DOCMILL_DATABASE_URL: postgresql://${POSTGRES_USER:-docmill}:${POSTGRES_PASSWORD_URLENCODED:-${POSTGRES_PASSWORD:-docmill}}@postgres:5432/${POSTGRES_DB:-docmill}
       DOCMILL_OLLAMA_URL: http://ollama:11434
       DOCMILL_EMBEDDER: ${DOCMILL_EMBEDDER:-ollama:bge-m3}
       DOCMILL_LLM: ${DOCMILL_LLM:-ollama:qwen2.5:7b}
