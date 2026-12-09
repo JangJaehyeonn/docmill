@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from docmill import llm
+from docmill import llm, runlog
 from docmill.agent.graph import DRAFT_PROMPT, _evidence_block
 from docmill.agent.grounding import (
     NOT_FOUND,
@@ -117,7 +117,7 @@ def matches(source: dict[str, Any], result: dict[str, Any]) -> bool:
 def _retrieve(question: str, workspace: Path, top_k: int) -> list[dict[str, Any]]:
     if top_k < 1:
         return []
-    found = json.loads(search_docs(question, str(workspace), top_k))
+    found = json.loads(runlog.logged(search_docs)(question, str(workspace), top_k))
     if found.get("error"):
         raise RagEvalError("search", str(found["error"]))
     results = found.get("results")
@@ -137,9 +137,10 @@ def _grade(draft: str, evidence: list[dict[str, Any]]) -> tuple[int, int, list[i
     """(근거 없는 문장 수, 판정한 문장 수, 출처로 고른 근거 순번)."""
     texts = [str(r.get("excerpt", "")) for r in evidence]
     sentences = [s for s in split_sentences(draft) if not is_not_found(s)]
-    bad = {m.sentence for m in check_answer(draft, texts)}
+    mismatches = check_answer(draft, texts)
+    bad = {m.sentence for m in mismatches}
     kept = [s for s in sentences if s not in bad]
-    return len(bad), len(sentences), supporting_indexes(kept, texts)
+    return len(mismatches), len(sentences), supporting_indexes(kept, texts)
 
 
 @contextlib.contextmanager
@@ -181,7 +182,7 @@ def _evaluate(items: list[dict[str, Any]], workspace: Path, top_k: int) -> dict[
             right += any(hits[n][i] for i in picked)
     count_q = len(items)
     top = [h[:RECALL_K] for h in hits]
-    reciprocal = [next((1 / r for r, ok in enumerate(h, 1) if ok), 0.0) for h in top]
+    reciprocal = [next((1 / r for r, ok in enumerate(h, 1) if ok), 0.0) for h in hits]
     return {
         "recall_at_5": sum(any(h) for h in top) / count_q,
         "mrr": sum(reciprocal) / count_q,
@@ -197,7 +198,7 @@ def run_eval(questions: Path, workspace: Path, config: Path, top_k: int) -> dict
     thresholds = load_thresholds(config)
     if not workspace.is_dir():
         raise RagEvalError("workspace", f"평가용 문서 폴더를 찾을 수 없습니다: {workspace}")
-    indexed = json.loads(index_workspace(str(workspace)))
+    indexed = json.loads(runlog.logged(index_workspace)(str(workspace)))
     if indexed.get("error"):
         raise RagEvalError("index", str(indexed["error"]))
     try:
@@ -208,10 +209,10 @@ def run_eval(questions: Path, workspace: Path, config: Path, top_k: int) -> dict
     failures = []
     for key in sorted(thresholds):
         name, at_least = _RULES[key]
-        value, limit = rounded[name], thresholds[key]
+        value, limit = metrics[name], thresholds[key]
         if (value < limit) if at_least else (value > limit):
             op = "미만" if at_least else "초과"
-            failures.append(f"{name} {value} {op} (기준 {limit})")
+            failures.append(f"{name} {rounded[name]} {op} (기준 {limit})")
     return {
         "questions": len(items),
         "top_k": top_k,
