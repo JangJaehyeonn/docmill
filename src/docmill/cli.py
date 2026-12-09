@@ -540,5 +540,62 @@ def eval_tools(
         raise typer.Exit(code=1) from exc
 
 
+bundle_app = typer.Typer(
+    help="인터넷이 막힌 서버용 설치 번들을 만들고 풉니다.", no_args_is_help=True
+)
+app.add_typer(bundle_app, name="bundle")
+
+
+_MODEL_OPTION = typer.Option(
+    None, "--model", help="묶을 Ollama 모델 (여러 번 지정 가능, 기본 bge-m3·qwen2.5:7b)"
+)
+
+
+@bundle_app.command("export")
+def bundle_export(
+    out: str = typer.Option("docmill-bundle", "--out", help="번들을 만들 폴더"),
+    model: list[str] | None = _MODEL_OPTION,
+    image: str = typer.Option(
+        "", "--image", help="묶을 docmill 이미지 (기본 docmill-onprem:local)"
+    ),
+    dry_run: bool = typer.Option(False, "--dry-run", help="받지 않고 목록과 다이제스트만 출력"),
+) -> None:
+    """필요한 이미지와 모델을 다이제스트와 함께 한 폴더로 묶습니다. FR-62."""
+    from pathlib import Path
+
+    from docmill import bundle
+
+    models = tuple(model or ()) or bundle.DEFAULT_MODELS
+    try:
+        if dry_run:
+            typer.echo(bundle.format_plan(bundle.plan(models, docmill_image=image or None)))
+            return
+        data = bundle.export_bundle(Path(out), models, image or None)
+    except bundle.BundleError as exc:
+        typer.echo(f"실패: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(bundle.format_plan(data))
+    typer.echo(f"번들을 만들었습니다: {out}")
+
+
+@bundle_app.command("import")
+def bundle_import(
+    src: str = typer.Argument(..., help="export로 만든 번들 폴더"),
+    models_dir: str = typer.Option("", "--models-dir", help="Ollama 모델을 복사할 폴더"),
+) -> None:
+    """번들의 파일 해시를 확인하고 이미지를 불러오고 모델을 복사합니다. FR-62."""
+    from pathlib import Path
+
+    from docmill import bundle
+
+    target = Path(models_dir) if models_dir else bundle.default_models_dir()
+    try:
+        bundle.import_bundle(Path(src), target)
+    except bundle.BundleError as exc:
+        typer.echo(f"실패: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo("번들을 풀었습니다.")
+
+
 if __name__ == "__main__":
     app()

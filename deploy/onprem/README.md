@@ -1,0 +1,79 @@
+# docmill 사내 설치 (온프레미스)
+
+`compose.yaml` 하나로 docmill 원격 MCP 서버, PostgreSQL(pgvector), Ollama를 함께 띄웁니다.
+
+## 구성
+
+| 서비스 | 역할 |
+| --- | --- |
+| `docmill` | 원격 MCP 서버 (호스트 포트 `DOCMILL_HTTP_PORT`, 기본 8000). 토큰 없이는 401 |
+| `postgres` | 색인 저장소 (PostgreSQL 16 + pgvector). 처음 만들 때 `vector` 확장을 켠다 |
+| `ollama` | 임베딩·답변 모델 서버 |
+| `ollama-pull` | 처음 실행 때 모델을 받고 끝나는 한 번짜리 작업 |
+
+네트워크는 `internal`(인터넷 차단)과 `public`입니다. 모든 서비스가 `internal`에 붙고,
+`docmill`은 호스트 포트를 열기 위해, `ollama`는 모델을 받기 위해 `public`에도 붙습니다.
+
+## 설치
+
+```bash
+export DOCMILL_HTTP_TOKEN="$(openssl rand -hex 24)"   # 필수. 없으면 compose가 시작되지 않는다
+export DOCMILL_WORKSPACE=/srv/docs                    # 문서 작업 폴더 (볼륨으로 붙는다)
+export POSTGRES_PASSWORD="바꾼-비밀번호"               # 기본값(docmill)은 바꾸는 것을 권장
+docker compose -f deploy/onprem/compose.yaml up -d --wait
+```
+
+처음 실행하면 `bge-m3`(임베딩)와 `qwen2.5:7b`(답변) 모델을 받습니다. 모델은 `DOCMILL_EMBEDDER`·`DOCMILL_LLM`
+(`ollama:<모델>`)으로 바꿀 수 있습니다. 모델은 `deploy/onprem/ollama-models/`(`DOCMILL_OLLAMA_MODELS`)에 저장됩니다.
+
+MCP 클라이언트에는 `http://<서버>:8000/mcp`와 `Authorization: Bearer <토큰>` 헤더를 설정합니다.
+
+## 인터넷이 막힌 서버
+
+인터넷이 되는 PC에서:
+
+```bash
+docker build -t docmill-onprem:local .          # 저장소 루트에서
+docmill bundle export --dry-run                  # 넣을 이미지·모델과 다이제스트 확인
+docmill bundle export --out docmill-bundle       # 이미지·모델을 폴더 하나로 묶기
+```
+
+폴더를 서버로 옮긴 뒤:
+
+```bash
+docmill bundle import docmill-bundle             # 해시 확인 → docker load → 모델 복사
+docker compose -f deploy/onprem/compose.yaml up -d --wait
+```
+
+`bundle.json`에 이미지·모델 다이제스트와 모든 파일의 sha256이 있고, import가 먼저 이를 확인합니다.
+모델이 이미 있으면 `ollama-pull`은 바로 끝나므로 서버는 인터넷 없이 시작됩니다.
+모델을 받은 뒤에는 compose의 `ollama`·`ollama-pull`에서 `public` 네트워크를 빼서 외부 연결을 완전히 막을 수 있습니다.
+
+## 점검
+
+```bash
+curl http://localhost:8000/healthz                                   # 200이면 정상 (토큰 불필요)
+curl -i http://localhost:8000/mcp                                    # 토큰 없이 401
+docker compose -f deploy/onprem/compose.yaml ps
+docker compose -f deploy/onprem/compose.yaml exec postgres \
+  sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT extname FROM pg_extension"'   # vector가 보여야 한다
+docker compose -f deploy/onprem/compose.yaml logs docmill
+```
+
+## 백업과 복구
+
+백업할 것은 PostgreSQL(색인), `docmill-data` 볼륨(레시피·실행 기록), 작업 폴더입니다.
+
+```bash
+docker compose -f deploy/onprem/compose.yaml exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > docmill-db.sql
+docker run --rm -v docmill-onprem_docmill-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/docmill-data.tgz -C /data .          # 프로젝트 이름이 다르면 볼륨 이름을 맞춘다
+```
+
+복구는 새로 띄운 뒤 `psql ... < docmill-db.sql`로 되돌리고 데이터 볼륨을 같은 방식으로 풉니다.
+색인은 `index_workspace`로 다시 만들 수 있으므로 DB 백업을 못 했다면 재색인으로 복구해도 됩니다.
+
+## 업데이트
+
+새 이미지(또는 새 번들)를 준비하고 `docker compose -f deploy/onprem/compose.yaml up -d --wait`를 다시 실행합니다.

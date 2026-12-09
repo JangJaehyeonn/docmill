@@ -4,7 +4,8 @@
 # stdio로 쓰려면 `docker run -i <이미지> mcp`처럼 명령을 바꾼다.
 FROM python:3.12-slim
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
@@ -12,7 +13,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.5.11 /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE NOTICE ./
 COPY src ./src
-RUN uv sync --locked --no-dev
+RUN uv sync --locked --no-dev --extra postgres
 
 # Engines are installed by `docmill setup` (pinned versions, checksum-verified) and linked into PATH,
 # so DOCMILL_HOME stays free for run logs and recipes.
