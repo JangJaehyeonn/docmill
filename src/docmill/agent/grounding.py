@@ -21,8 +21,13 @@ NOT_FOUND = "문서에서 찾지 못했습니다."
 _WORD = re.compile(r"[^\W\d_]+")
 # A leading minus counts only when it is not glued to a word or number ("2026-12" is two numbers).
 # Digits must not continue another number ("1,234" stays whole), but a list comma after a
-# unit starts a new one ("15일,30일" is two numbers).
-_NUMBER = re.compile(r"(?:(?<![\w.])([-−]))?(?<!\d)(?<!\d[.,])(\d+(?:[.,]\d+)*)([^\W\d_]+|%)?")
+# unit starts a new one ("15일,30일" is two numbers). A bare leading decimal point (".5") is
+# part of the number, but a sentence-ending period glued to a word is not ("입니다.5일").
+_NUMBER = re.compile(
+    r"(?:(?<![\w.])([-−]))?"
+    r"(?:(?<![\w.,])(\.\d+)|(?<!\d)(?<!\d[.,])(\d+(?:[.,]\d+)*))"
+    r"([^\W\d_]+|%)?"
+)
 _SENTENCE_END = re.compile(r"(?<=[.!?。])\s+|\n+")
 # Longest first so "에서" is stripped before "서".
 _PARTICLES = (
@@ -127,10 +132,11 @@ class Quantity:
 
 
 def quantities(text: str) -> list[Quantity]:
-    """글에 나온 수치를 순서대로 돌려준다. 값은 쉼표를 떼고 음수 부호를 `-`로 남긴다."""
+    """글에 나온 수치를 순서대로 돌려준다. 값은 쉼표를 떼고(`.5`는 `0.5`) 부호를 남긴다."""
     found = []
-    for sign, digits, unit in _NUMBER.findall(text):
-        value = ("-" if sign else "") + digits.replace(",", "")
+    for sign, fraction, digits, unit in _NUMBER.findall(text):
+        number = "0" + fraction if fraction else digits.replace(",", "")
+        value = ("-" if sign else "") + number
         found.append(Quantity(value, unit.lower()))
     return found
 

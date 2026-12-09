@@ -273,6 +273,14 @@ def test_listed_numbers_after_comma_are_checked() -> None:
     assert check_answer("연차는 15일, 30일 중 선택합니다.", [RULE])
 
 
+def test_leading_decimal_point_is_kept() -> None:
+    assert [q.value for q in quantities(".5% -.5% 입니다.5일")] == ["0.5", "-0.5", "5"]
+    evidence = ["수익률은 .5%입니다."]
+    assert check_sentence("수익률은 5%입니다.", evidence) == "근거에 없는 숫자: 5%"
+    assert check_sentence("수익률은 0.5%입니다.", evidence) is None
+    assert supporting_indexes(["수익률은 5%입니다."], evidence) == []
+
+
 def test_glued_number_is_checked() -> None:
     assert [q.value for q in quantities("연차는30일입니다. 2026-12 -10억원")] == [
         "30",
