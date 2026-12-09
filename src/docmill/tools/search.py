@@ -248,3 +248,12 @@ def index_workspace(workspace: str) -> str:
         result = {"error": f"{type(exc).__name__}: {exc}", "step": "unexpected"}
     result["run_id"] = run_id
     return json.dumps(result, ensure_ascii=False)
+
+
+def __getattr__(name: str) -> Any:
+    """`search_docs`를 이 모듈에서도 부를 수 있게 한다 (순환 import를 피하려 늦게 불러온다)."""
+    if name == "search_docs":
+        from docmill.tools.search_docs import search_docs
+
+        return search_docs
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

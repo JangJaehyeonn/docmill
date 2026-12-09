@@ -96,3 +96,9 @@ def test_cli_dry_run(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cli_import_failure_exits_1(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["bundle", "import", str(tmp_path)])
     assert result.exit_code == 1
+
+
+def test_search_docs_reexported_from_search_module() -> None:
+    from docmill.tools import search, search_docs
+
+    assert search.search_docs is search_docs.search_docs
