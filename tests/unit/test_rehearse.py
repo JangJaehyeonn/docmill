@@ -34,6 +34,37 @@ def test_length_rule_takes_number_from_comments() -> None:
     assert derive_rules(["3쪽 넘으면 너무 길어"])[0]["limit"] == 3
 
 
+@pytest.mark.parametrize(
+    ("comment", "limit"),
+    [
+        ("3장 넘기지 마세요", 3),
+        ("2장 이내로 정리해", 2),
+        ("5페이지 이하로", 5),
+        ("슬라이드는 두 장까지만", 2),
+    ],
+)
+def test_explicit_page_limit_is_a_length_rule(comment: str, limit: int) -> None:
+    assert derive_rules([comment]) == [{"kind": "길이", "limit": limit, "source": comment}]
+
+
+def test_limit_word_must_follow_the_page_count() -> None:
+    comment = "3장 표에서 10% 이하 수치의 출처를 달아 주세요"
+    assert derive_rules([comment]) == [{"kind": "근거", "source": comment}]
+    assert derive_rules(["3장 이하로"])[0]["limit"] == 3
+
+
+def test_limit_uses_only_the_bounded_count() -> None:
+    comment = "1장 표는 유지하고 전체는 5장 이하로 작성하세요"
+    assert derive_rules([comment])[0]["limit"] == 5
+    assert derive_rules([comment, "2장 이내로 정리해"])[0]["limit"] == 2
+
+
+def test_page_number_without_limit_word_is_not_a_length_rule() -> None:
+    assert derive_rules(["3장 표에 출처를 달아 주세요"]) == [
+        {"kind": "근거", "source": "3장 표에 출처를 달아 주세요"}
+    ]
+
+
 def test_register_and_rehearse_length(tmp_path: Path) -> None:
     out = json.loads(register_reviewer("김부장", ["너무 길다", "한 장으로 줄여"]))
     assert out["rules"][0]["limit"] == 1
