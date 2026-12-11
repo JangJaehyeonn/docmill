@@ -7,6 +7,11 @@ describe("agentEnv", () => {
     const env = agentEnv({ ANTHROPIC_API_KEY: "sk", anthropic_auth_token: "t", PATH: "/bin" });
     expect(env).toEqual({ PATH: "/bin" });
   });
+
+  it("작업 폴더를 주면 docmill 결과 저장 폴더를 작업 폴더로 맞춘다", () => {
+    const env = agentEnv({ PATH: "/bin", DOCMILL_OUTPUT_DIR: "/elsewhere" }, "/ws");
+    expect(env).toEqual({ PATH: "/bin", DOCMILL_OUTPUT_DIR: "/ws" });
+  });
 });
 
 describe("buildPrompt", () => {

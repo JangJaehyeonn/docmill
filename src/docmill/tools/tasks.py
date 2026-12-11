@@ -25,7 +25,7 @@ from xml.etree import ElementTree as ET
 
 from docmill.engines import get_tool
 from docmill.engines.base import DirectToolCaller, EngineResult
-from docmill.runlog import current_run_id, get_home, new_run_id
+from docmill.runlog import current_run_id, get_output_dir, new_run_id
 from docmill.tools.hwp import HwpError, is_hwp, read_hwp_lines, read_hwp_paragraphs
 from docmill.tools.provenance import dump, provenance_path
 
@@ -267,7 +267,7 @@ def _generate(input: str, out_dir: str | None, run_id: str) -> dict[str, Any]:
         _write_table(kept, built, workdir)
         sidecar = provenance_path(built)
         sidecar.write_bytes(dump([], task_sentences(kept, source, source_paragraphs(source))))
-        target_dir = Path(out_dir) if out_dir else get_home() / "outputs"
+        target_dir = Path(out_dir) if out_dir else get_output_dir()
         target_dir.mkdir(parents=True, exist_ok=True)
         final = target_dir / f"{run_id}.xlsx"
         _publish(sidecar, provenance_path(final))

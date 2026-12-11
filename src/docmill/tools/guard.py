@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from docmill.runlog import current_run_id, get_home, new_run_id, output_stem
+from docmill.runlog import current_run_id, get_output_dir, new_run_id, output_stem
 from docmill.tools.edits import Editor, Parts, apply_edit
 from docmill.tools.ooxml import OoxmlError, Package, fingerprint_part, fingerprint_xml, root_tags
 from docmill.tools.scope import KINDS, GuardedPart, ScopeError, layout
@@ -227,7 +227,7 @@ def _generate(
     if kind not in KINDS or not source.is_file():
         raise GuardError("input", f"읽을 수 있는 pptx·xlsx·docx 파일이 아니다: {input}")
     data, outcome = guard_edit(kind, source.read_bytes(), scope, edit)
-    target_dir = Path(out_dir) if out_dir else get_home() / "outputs"
+    target_dir = Path(out_dir) if out_dir else get_output_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     final = target_dir / f"{output_stem(run_id)}{kind}"
     _publish(data, final)

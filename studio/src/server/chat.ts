@@ -40,12 +40,16 @@ export type ChatEvent =
   | { type: "error"; message: string }
   | { type: "done" };
 
-/** 에이전트 실행 환경: 현재 환경에서 API 키 계열을 뺀다. */
-export function agentEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/**
+ * 에이전트 실행 환경: 현재 환경에서 API 키 계열을 빼고, 작업 폴더가 있으면 docmill 도구의 결과 저장 폴더
+ * (`DOCMILL_OUTPUT_DIR`)를 작업 폴더로 맞춘다. 그래야 채팅으로 만든 파일이 작업 폴더에 생겨 새 탭으로 열린다.
+ */
+export function agentEnv(base: NodeJS.ProcessEnv, workspace?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) {
     if (!BLOCKED_ENV.includes(k.toUpperCase())) env[k] = v;
   }
+  if (workspace) env.DOCMILL_OUTPUT_DIR = workspace;
   return env;
 }
 
@@ -183,7 +187,7 @@ export function runAgent(opts: {
     const win = process.platform === "win32";
     const child = spawn(opts.command, {
       cwd: opts.cwd,
-      env: agentEnv(process.env),
+      env: agentEnv(process.env, opts.cwd),
       shell: true,
       detached: !win,
       stdio: ["pipe", "pipe", "pipe"],

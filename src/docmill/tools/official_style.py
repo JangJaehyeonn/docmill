@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
-from docmill.runlog import current_run_id, get_home, new_run_id, output_stem
+from docmill.runlog import current_run_id, get_output_dir, new_run_id, output_stem
 from docmill.tools.hwp import is_hwp
 from docmill.tools.ooxml import Package
 from docmill.tools.review import ReviewError, Segment, read_segments
@@ -383,7 +383,7 @@ def fix_docx_xml(xml: str, add_end_mark: bool) -> tuple[str, int]:
 
 def _target_path(out_dir: str | None, run_id: str, suffix: str) -> Path:
     """산출물 경로. 최종 경로가 대상 폴더 밖이면 거부한다."""
-    target_dir = (Path(out_dir) if out_dir else get_home() / "outputs").resolve()
+    target_dir = (Path(out_dir) if out_dir else get_output_dir()).resolve()
     final = (target_dir / f"{output_stem(run_id)}{suffix}").resolve()
     if final.parent != target_dir:
         raise StyleError("fix", f"산출물 경로가 대상 폴더 밖입니다: {final}")
