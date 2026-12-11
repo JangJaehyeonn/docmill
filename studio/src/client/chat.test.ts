@@ -213,6 +213,12 @@ describe("도구 카드 이름", () => {
     expect(isVisibleTool("Bash")).toBe(false);
   });
 
+  it("접두어 없이 오는 docmill agent 도구 이름도 보인다", () => {
+    expect(isVisibleTool("excel_to_report_ppt")).toBe(true);
+    expect(isVisibleTool("toString")).toBe(false);
+    expect(toolLabel("search_docs")).toEqual({ short: "search_docs", label: "문서 검색" });
+  });
+
   it("한국어 작업 이름과 짧은 도구 이름을 돌려준다", () => {
     expect(toolLabel("mcp__docmill__excel_to_report_ppt")).toEqual({
       short: "excel_to_report_ppt",

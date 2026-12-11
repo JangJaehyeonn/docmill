@@ -83,7 +83,7 @@ export function parseComparison(text: string | undefined): VersionComparison | n
 }
 
 
-/** docmill MCP 도구 이름 앞부분. 이 접두어가 없는 도구(ToolSearch·Bash 등)는 내부 호출이라 채팅에 보이지 않는다. */
+/** docmill MCP 도구 이름 앞부분. docmill이 아닌 도구(ToolSearch·Bash 등)는 내부 호출이라 채팅에 보이지 않는다. */
 const DOCMILL_PREFIX = "mcp__docmill__";
 
 /** 채팅에 보여 줄 docmill 도구의 한국어 작업 이름. 목록에 없으면 도구 이름을 그대로 쓴다. */
@@ -117,15 +117,18 @@ const TOOL_LABELS: Record<string, string> = {
   run_recipe: "레시피 실행",
 };
 
-/** 사용자에게 보여 줄 도구인지: docmill 업무 도구만 보인다. */
+/**
+ * 사용자에게 보여 줄 도구인지: docmill 업무 도구만 보인다. Claude Code는 `mcp__docmill__` 접두어를 붙이고,
+ * 사내용 `docmill agent`(FR-61)는 접두어 없이 도구 이름만 보내므로 알려진 도구 이름도 보인다.
+ */
 export function isVisibleTool(name: string): boolean {
-  return name.startsWith(DOCMILL_PREFIX);
+  return name.startsWith(DOCMILL_PREFIX) || Object.hasOwn(TOOL_LABELS, name);
 }
 
 /** 도구 카드에 쓸 이름: 접두어를 뗀 도구 이름과 한국어 작업 이름. */
 export function toolLabel(name: string): { short: string; label: string } {
   const short = name.startsWith(DOCMILL_PREFIX) ? name.slice(DOCMILL_PREFIX.length) : name;
-  return { short, label: TOOL_LABELS[short] ?? short };
+  return { short, label: Object.hasOwn(TOOL_LABELS, short) ? TOOL_LABELS[short] : short };
 }
 
 /** 이벤트 하나를 항목 목록에 반영한 새 목록을 돌려준다. */
