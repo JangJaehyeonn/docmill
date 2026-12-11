@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
+import path from "node:path";
 import { agentEnv, buildPrompt, extractPaths, parseLine, parseSources, runAgent, type ChatEvent } from "./chat";
 
 describe("agentEnv", () => {
@@ -8,9 +9,9 @@ describe("agentEnv", () => {
     expect(env).toEqual({ PATH: "/bin" });
   });
 
-  it("작업 폴더를 주면 docmill 결과 저장 폴더를 작업 폴더로 맞춘다", () => {
+  it("작업 폴더를 주면 docmill 결과 저장 폴더를 작업 폴더의 결과/로 맞춘다", () => {
     const env = agentEnv({ PATH: "/bin", DOCMILL_OUTPUT_DIR: "/elsewhere" }, "/ws");
-    expect(env).toEqual({ PATH: "/bin", DOCMILL_OUTPUT_DIR: "/ws" });
+    expect(env).toEqual({ PATH: "/bin", DOCMILL_OUTPUT_DIR: path.join("/ws", "결과") });
   });
 });
 

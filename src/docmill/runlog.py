@@ -95,8 +95,8 @@ def get_home(home: Path | None = None) -> Path:
 def get_output_dir() -> Path:
     """도구 결과 파일의 기본 저장 폴더. `DOCMILL_OUTPUT_DIR` > `<홈>/outputs` 순서.
 
-    studio는 에이전트를 띄울 때 이 값을 작업 폴더로 넣어, 채팅으로 만든 파일이 작업 폴더에 생기고
-    새 탭으로 열리게 한다.
+    studio는 에이전트를 띄울 때 이 값을 작업 폴더의 `결과/`로 넣어, 채팅으로 만든 파일이
+    작업 폴더에 생기고 새 탭으로 열리게 한다.
     """
     env = os.environ.get("DOCMILL_OUTPUT_DIR")
     return Path(env) if env else get_home() / "outputs"
