@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import os
 import re
@@ -31,15 +30,7 @@ import pytest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-# draft 폴더에는 conftest가 없으므로 인수 테스트의 studio 픽스처를 가져온다.
-_spec = importlib.util.spec_from_file_location(
-    "_acceptance_conftest", Path(__file__).resolve().parents[2] / "acceptance" / "conftest.py"
-)
-assert _spec is not None and _spec.loader is not None
-_conftest = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_conftest)
-start_studio = _conftest.start_studio
-page = _conftest.page
+# studio 픽스처(start_studio·page)는 tests/acceptance/conftest.py에서 온다.
 
 NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
 PPT_MEMO = "# 3분기 회고\n- 매출 1,200 달성\n\n# 다음 계획\n- 신규 고객 30곳\n"
