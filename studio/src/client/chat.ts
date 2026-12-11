@@ -128,7 +128,7 @@ export function isVisibleTool(name: string): boolean {
 /** 도구 카드에 쓸 이름: 접두어를 뗀 도구 이름과 한국어 작업 이름. */
 export function toolLabel(name: string): { short: string; label: string } {
   const short = name.startsWith(DOCMILL_PREFIX) ? name.slice(DOCMILL_PREFIX.length) : name;
-  return { short, label: Object.hasOwn(TOOL_LABELS, short) ? TOOL_LABELS[short] : short };
+  return { short, label: (Object.hasOwn(TOOL_LABELS, short) && TOOL_LABELS[short]) || short };
 }
 
 /** 이벤트 하나를 항목 목록에 반영한 새 목록을 돌려준다. */
