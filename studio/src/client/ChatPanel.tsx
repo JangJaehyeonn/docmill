@@ -13,6 +13,8 @@ import {
   type ChatEvent,
   type ChatItem,
   isCompareTool,
+  isVisibleTool,
+  toolLabel,
   parseComparison,
   TRANSLATE_SAVE_FAILED,
   type VersionComparison,
@@ -221,14 +223,20 @@ export function ChatPanel(props: {
               </ul>
             </div>
           ) : it.kind === "tool" ? (
-            <details key={it.id} data-role="tool-card" className="tool-card">
-              <summary>도구 호출: {it.name}</summary>
-              {isCompareTool(it.name) && parseComparison(it.result) ? (
-                <ComparisonTable comparison={parseComparison(it.result) as VersionComparison} />
-              ) : (
-                <pre>{it.result ?? "실행 중…"}</pre>
-              )}
-            </details>
+            // 내부 호출(ToolSearch·Bash 등)은 숨기고, docmill 작업은 한 줄로 보인다. 자세한 결과는 펼쳐야 보인다.
+            isVisibleTool(it.name) && (
+              <details key={it.id} data-role="tool-card" className="tool-card compact">
+                <summary>
+                  {it.result === undefined ? "⏳" : "✓"} {toolLabel(it.name).label}
+                  <span className="tool-name"> · {toolLabel(it.name).short}</span>
+                </summary>
+                {isCompareTool(it.name) && parseComparison(it.result) ? (
+                  <ComparisonTable comparison={parseComparison(it.result) as VersionComparison} />
+                ) : (
+                  <pre>{it.result ?? "실행 중…"}</pre>
+                )}
+              </details>
+            )
           ) : it.kind === "preview" ? (
             <div key={it.id} data-role="preview-card" className="tool-card">
               <strong>{it.path} 변경 미리보기</strong>
