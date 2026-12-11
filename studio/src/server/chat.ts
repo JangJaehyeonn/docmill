@@ -8,6 +8,9 @@ export const AGENT_TIMEOUT_MS = 120_000;
 /** 에이전트에 넘기지 않는 환경 변수 (구독 인증만 쓰고 API 키는 쓰지 않는다). */
 const BLOCKED_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
 
+/** 채팅으로 만든 결과 파일을 모으는 작업 폴더 안 하위 폴더. */
+export const OUTPUT_SUBDIR = "결과";
+
 export interface ChatRequest {
   message: string;
   tabs: string[];
@@ -40,12 +43,17 @@ export type ChatEvent =
   | { type: "error"; message: string }
   | { type: "done" };
 
-/** 에이전트 실행 환경: 현재 환경에서 API 키 계열을 뺀다. */
-export function agentEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/**
+ * 에이전트 실행 환경: 현재 환경에서 API 키 계열을 빼고, 작업 폴더가 있으면 docmill 도구의 결과 저장 폴더
+ * (`DOCMILL_OUTPUT_DIR`)를 작업 폴더의 `결과/`로 맞춘다. 그래야 채팅으로 만든 파일이 작업 폴더 안에 생겨 새 탭으로
+ * 열리고, 출처·미리보기 같은 부속 파일이 작업 폴더 맨 위를 어지럽히지 않는다.
+ */
+export function agentEnv(base: NodeJS.ProcessEnv, workspace?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(base)) {
     if (!BLOCKED_ENV.includes(k.toUpperCase())) env[k] = v;
   }
+  if (workspace) env.DOCMILL_OUTPUT_DIR = path.join(workspace, OUTPUT_SUBDIR);
   return env;
 }
 
@@ -183,7 +191,7 @@ export function runAgent(opts: {
     const win = process.platform === "win32";
     const child = spawn(opts.command, {
       cwd: opts.cwd,
-      env: agentEnv(process.env),
+      env: agentEnv(process.env, opts.cwd),
       shell: true,
       detached: !win,
       stdio: ["pipe", "pipe", "pipe"],

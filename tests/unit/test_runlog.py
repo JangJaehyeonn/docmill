@@ -169,3 +169,17 @@ def test_connect_migrates_legacy_db_repeatedly(tmp_path: Path) -> None:
         names = {r["name"] for r in con.execute("PRAGMA table_info(tool_runs)")}
         con.close()
         assert "recipe" in names
+
+
+def test_output_dir_defaults_to_home_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOCMILL_HOME", str(tmp_path))
+    monkeypatch.delenv("DOCMILL_OUTPUT_DIR", raising=False)
+    assert runlog.get_output_dir() == tmp_path / "outputs"
+
+
+def test_output_dir_follows_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("DOCMILL_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("DOCMILL_OUTPUT_DIR", str(tmp_path / "ws"))
+    assert runlog.get_output_dir() == tmp_path / "ws"

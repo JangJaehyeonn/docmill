@@ -22,7 +22,7 @@ from xml.etree import ElementTree as ET
 from docmill.engines import get_tool
 from docmill.engines.base import DirectToolCaller, EngineResult
 from docmill.inputschema import map_header
-from docmill.runlog import current_run_id, get_home, new_run_id, output_stem
+from docmill.runlog import current_run_id, get_output_dir, new_run_id, output_stem
 from docmill.tools.provenance import (
     EMPTY_DETAIL,
     ProvenanceError,
@@ -385,7 +385,7 @@ def _generate(args: dict[str, Any], run_id: str) -> dict[str, Any]:
         sources = Sources(table, args["group_by"], args["value"])
         built_prov = provenance_path(built)
         built_prov.write_bytes(_provenance(built, groups, args, sources))
-        out_dir = get_home() / "outputs"
+        out_dir = get_output_dir()
         out_dir.mkdir(parents=True, exist_ok=True)
         final = out_dir / f"{output_stem(run_id)}.pptx"
         verification = verify_report(built, groups) if args["verify"] else None

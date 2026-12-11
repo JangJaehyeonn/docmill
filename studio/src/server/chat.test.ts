@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
+import path from "node:path";
 import { agentEnv, buildPrompt, extractPaths, parseLine, parseSources, runAgent, type ChatEvent } from "./chat";
 
 describe("agentEnv", () => {
   it("API 키 계열 환경 변수를 뺀다", () => {
     const env = agentEnv({ ANTHROPIC_API_KEY: "sk", anthropic_auth_token: "t", PATH: "/bin" });
     expect(env).toEqual({ PATH: "/bin" });
+  });
+
+  it("작업 폴더를 주면 docmill 결과 저장 폴더를 작업 폴더의 결과/로 맞춘다", () => {
+    const env = agentEnv({ PATH: "/bin", DOCMILL_OUTPUT_DIR: "/elsewhere" }, "/ws");
+    expect(env).toEqual({ PATH: "/bin", DOCMILL_OUTPUT_DIR: path.join("/ws", "결과") });
   });
 });
 

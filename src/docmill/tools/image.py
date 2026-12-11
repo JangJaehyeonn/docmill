@@ -28,7 +28,7 @@ from xml.parsers.expat import ExpatError
 from xml.sax.saxutils import quoteattr
 
 from docmill.engines.rhwp import count_paragraphs, insert_picture
-from docmill.runlog import current_run_id, get_home, new_run_id, output_stem
+from docmill.runlog import current_run_id, get_output_dir, new_run_id, output_stem
 from docmill.tools.edits import Parts, _start_tag
 from docmill.tools.guard import GuardError, Outcome, guard_edit, summary
 from docmill.tools.hwp import HWP_SUFFIXES
@@ -413,7 +413,7 @@ def _insert(
     except ValueError as exc:
         raise GuardError("generate", str(exc)) from exc
     args = {"slide": slide, "after_paragraph": after_paragraph, "prompt": prompt}
-    target_dir = Path(out_dir) if out_dir else get_home() / "outputs"
+    target_dir = Path(out_dir) if out_dir else get_output_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     final = target_dir / f"{output_stem(run_id)}{'.hwp' if kind in HWP_SUFFIXES else kind}"
     result: dict[str, Any] = {"path": str(final), "run_id": run_id, "provider": name}
