@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   applyEvent,
+  isVisibleTool,
+  toolLabel,
   sourceRef,
   canTranslate,
   formatPreflight,
@@ -201,5 +203,21 @@ describe("saveThenTranslate / runExclusive", () => {
       expect(failed).toBe(1);
       expect(guard.current).toBe(false);
     }
+  });
+});
+
+describe("도구 카드 이름", () => {
+  it("docmill 도구만 보이고 내부 호출은 숨긴다", () => {
+    expect(isVisibleTool("mcp__docmill__excel_to_report_ppt")).toBe(true);
+    expect(isVisibleTool("ToolSearch")).toBe(false);
+    expect(isVisibleTool("Bash")).toBe(false);
+  });
+
+  it("한국어 작업 이름과 짧은 도구 이름을 돌려준다", () => {
+    expect(toolLabel("mcp__docmill__excel_to_report_ppt")).toEqual({
+      short: "excel_to_report_ppt",
+      label: "보고서 PPT 만들기",
+    });
+    expect(toolLabel("mcp__docmill__new_tool")).toEqual({ short: "new_tool", label: "new_tool" });
   });
 });

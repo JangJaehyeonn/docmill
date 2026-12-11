@@ -82,6 +82,52 @@ export function parseComparison(text: string | undefined): VersionComparison | n
   }
 }
 
+
+/** docmill MCP 도구 이름 앞부분. 이 접두어가 없는 도구(ToolSearch·Bash 등)는 내부 호출이라 채팅에 보이지 않는다. */
+const DOCMILL_PREFIX = "mcp__docmill__";
+
+/** 채팅에 보여 줄 docmill 도구의 한국어 작업 이름. 목록에 없으면 도구 이름을 그대로 쓴다. */
+const TOOL_LABELS: Record<string, string> = {
+  excel_to_report_ppt: "보고서 PPT 만들기",
+  doc_to_task_table: "할 일 표 만들기",
+  apply_template: "양식 적용",
+  verify_numbers: "숫자 검증",
+  suggest_actions: "작업 제안",
+  guarded_edit: "범위 지켜 고치기",
+  review_map: "확인할 곳 찾기",
+  preflight: "보내기 전 점검",
+  refresh_links: "원본 값으로 새로 고침",
+  check_official_style: "공문 서식 점검",
+  mask_text: "개인정보 가리기",
+  unmask_text: "개인정보 되돌리기",
+  find_contradictions: "숫자 모순 찾기",
+  compare_versions: "버전 비교",
+  insert_image: "이미지 넣기",
+  register_reviewer: "결재자 기준 등록",
+  rehearse_review: "결재 리허설",
+  extract_segments: "번역할 글 뽑기",
+  apply_translation: "번역본 만들기",
+  make_translation_notes: "번역 정리본 만들기",
+  consolidate_workbooks: "엑셀 합치기",
+  compare_periods: "기간 비교",
+  make_hwpx_report: "한글 보고서 만들기",
+  index_workspace: "문서 색인",
+  search_docs: "문서 검색",
+  save_recipe: "레시피 저장",
+  run_recipe: "레시피 실행",
+};
+
+/** 사용자에게 보여 줄 도구인지: docmill 업무 도구만 보인다. */
+export function isVisibleTool(name: string): boolean {
+  return name.startsWith(DOCMILL_PREFIX);
+}
+
+/** 도구 카드에 쓸 이름: 접두어를 뗀 도구 이름과 한국어 작업 이름. */
+export function toolLabel(name: string): { short: string; label: string } {
+  const short = name.startsWith(DOCMILL_PREFIX) ? name.slice(DOCMILL_PREFIX.length) : name;
+  return { short, label: TOOL_LABELS[short] ?? short };
+}
+
 /** 이벤트 하나를 항목 목록에 반영한 새 목록을 돌려준다. */
 export function applyEvent(items: ChatItem[], event: ChatEvent, nextId: number): ChatItem[] {
   if (event.type === "tool") {
