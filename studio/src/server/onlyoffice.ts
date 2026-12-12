@@ -109,12 +109,17 @@ export function rebaseDownloadUrl(downloadUrl: string, serverUrl: string): strin
 
 /** 내려받은 내용을 임시 파일에 쓴 뒤 이름을 바꿔 원본을 갱신한다. */
 export async function replaceFile(target: string, data: Buffer): Promise<void> {
+  const mode = await fs.stat(target).then(
+    (s) => s.mode & 0o777,
+    () => undefined,
+  );
   const tmp = path.join(
     path.dirname(target),
     `.${path.basename(target)}.${randomUUID()}.docmill-tmp`,
   );
   try {
     await fs.writeFile(tmp, data);
+    if (mode !== undefined) await fs.chmod(tmp, mode);
     await fs.rename(tmp, target);
   } catch (err) {
     await fs.rm(tmp, { force: true });

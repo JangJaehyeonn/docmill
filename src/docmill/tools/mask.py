@@ -207,9 +207,12 @@ def mask_documents(request: dict[str, Any]) -> dict[str, Any]:
 def _write_text_atomic(path: Path, text: str) -> None:
     """같은 폴더의 임시 파일에 다 쓴 뒤 교체한다. 실패하면 원본은 그대로 둔다."""
     tmp = path.with_name(f".{path.name}.{os.getpid()}.docmill-tmp")
+    mode = path.stat().st_mode & 0o7777
     try:
-        with tmp.open("w", encoding="utf-8", newline="") as fh:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
+        os.chmod(tmp, mode)
         tmp.replace(path)
     except BaseException:
         tmp.unlink(missing_ok=True)

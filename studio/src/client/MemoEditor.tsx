@@ -50,7 +50,8 @@ export function MemoEditor({ path, register }: Props) {
         setMessage("저장했어요.");
         return true;
       } catch {
-        drafts.set(path, sending);
+        // 더 새로 입력한 내용이 있으면 그것을 초안으로 남긴다.
+        drafts.set(path, latest.current);
         setMessage("저장하지 못했어요. 저장 버튼으로 다시 시도해 주세요.");
         return false;
       }
