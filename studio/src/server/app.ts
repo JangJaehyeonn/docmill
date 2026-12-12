@@ -321,7 +321,7 @@ async function memoFile(
     }
     const body = (await readBody(req)) as { text?: unknown };
     if (typeof body.text !== "string") return sendJson(res, 400, { error: "저장할 내용이 없습니다." });
-    await fs.writeFile(abs, body.text, "utf-8");
+    await replaceFile(abs, Buffer.from(body.text, "utf-8"));
     return sendJson(res, 200, { ok: true });
   }
   sendJson(res, 405, { error: "지원하지 않는 요청입니다." });

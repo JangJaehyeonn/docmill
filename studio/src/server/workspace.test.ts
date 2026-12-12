@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -6,7 +6,7 @@ import { addRecent, listRecent } from "./recent";
 import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError } from "./workspace";
 
 function setup(): { root: string; outside: string } {
-  const base = mkdtempSync(path.join(tmpdir(), "studio-"));
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), "studio-")));
   const root = path.join(base, "ws");
   mkdirSync(root);
   writeFileSync(path.join(root, "b.docx"), "x");

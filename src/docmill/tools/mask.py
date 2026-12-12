@@ -11,6 +11,7 @@ from __future__ import annotations
 import bisect
 import html
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -203,16 +204,29 @@ def mask_documents(request: dict[str, Any]) -> dict[str, Any]:
     return {"documents": docs, "message": message, "table": table.reverse}
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """같은 폴더의 임시 파일에 다 쓴 뒤 교체한다. 실패하면 원본은 그대로 둔다."""
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.docmill-tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def unmask_document(path: Path, table: dict[str, str]) -> int:
     """문서 파일 안의 자리표를 원래 값으로 되돌린다. 되돌린 자리표 개수를 돌려준다."""
     mapping = MaskTable({str(k): str(v) for k, v in table.items()})
     count = 0
     if path.suffix.lower() in TEXT_SUFFIXES:
-        raw = path.read_text(encoding="utf-8")
+        with path.open(encoding="utf-8", newline="") as fh:
+            raw = fh.read()
         hits = [m for m in _PLACEHOLDER.finditer(raw) if m.group(0) in mapping.reverse]
         if hits:
             restored = _PLACEHOLDER.sub(lambda m: mapping.reverse.get(m.group(0), m.group(0)), raw)
-            path.write_text(restored, encoding="utf-8")
+            _write_text_atomic(path, restored)
         return len(hits)
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
