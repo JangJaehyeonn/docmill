@@ -113,6 +113,8 @@ const TOOL_LABELS: Record<string, string> = {
   make_hwpx_report: "한글 보고서 만들기",
   index_workspace: "문서 색인",
   search_docs: "문서 검색",
+  memo_to_ppt: "메모로 PPT 만들기",
+  memo_to_xlsx: "메모로 엑셀 만들기",
   save_recipe: "레시피 저장",
   run_recipe: "레시피 실행",
 };
