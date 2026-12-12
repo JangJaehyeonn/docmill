@@ -38,7 +38,7 @@ import { isHwpFile, serveRhwp } from "./rhwp.js";
 import { fetchSimilar } from "./similar.js";
 import { fetchSuggestions } from "./suggest.js";
 import { readSettings, settingsLines, writeSettings } from "./settings.js";
-import { listFiles, resolveInWorkspace, WorkspaceError } from "./workspace.js";
+import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError } from "./workspace.js";
 import { sentenceRefs } from "./sentences.js";
 
 export interface AppOptions {
@@ -208,6 +208,8 @@ async function handleApi(
       throw err;
     }
   }
+  if (pathname === "/api/memo/new" && req.method === "POST") return newMemo(opts, req, res);
+  if (pathname === "/api/memo") return memoFile(opts, req, res, query);
   if (req.method === "GET" && pathname === "/api/settings") {
     return sendJson(res, 200, await readSettings(await fs.realpath(opts.workspace)));
   }
@@ -278,6 +280,51 @@ async function handleApi(
     return forceSave(opts, res, query);
   }
   sendJson(res, 404, { error: "알 수 없는 요청입니다." });
+}
+
+/** 새 메모를 만든다: 작업 폴더 안에 `<이름>.md` 빈 파일. */
+async function newMemo(opts: AppOptions, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+  }
+  const body = (await readBody(req)) as { name?: unknown };
+  try {
+    const rel = await createMemo(opts.workspace, typeof body.name === "string" ? body.name : "");
+    await addRecent(opts.recentFile, await fs.realpath(opts.workspace), rel);
+    sendJson(res, 200, { path: rel, name: path.posix.basename(rel) });
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 400, { error: err.message });
+    throw err;
+  }
+}
+
+/** 메모 읽기(GET)와 저장(PUT, JSON `{text}`). */
+async function memoFile(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  query: URLSearchParams,
+): Promise<void> {
+  let abs: string;
+  try {
+    abs = await resolveMemo(opts.workspace, query.get("path") ?? "");
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 403, { error: err.message });
+    throw err;
+  }
+  if (req.method === "GET") {
+    return sendJson(res, 200, { text: await fs.readFile(abs, "utf-8") });
+  }
+  if (req.method === "PUT") {
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+      return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+    }
+    const body = (await readBody(req)) as { text?: unknown };
+    if (typeof body.text !== "string") return sendJson(res, 400, { error: "저장할 내용이 없습니다." });
+    await fs.writeFile(abs, body.text, "utf-8");
+    return sendJson(res, 200, { ok: true });
+  }
+  sendJson(res, 405, { error: "지원하지 않는 요청입니다." });
 }
 
 /** 미리보기 적용·취소. 서버가 만든 미리보기 ID 만 받는다. */

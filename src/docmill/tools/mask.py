@@ -138,6 +138,9 @@ def unmask_text(text: str) -> str:
 # --- studio 연결용 (CLI) -------------------------------------------------------------
 
 
+TEXT_SUFFIXES = (".md", ".txt")
+
+
 def _xml_lines(data: bytes) -> list[str]:
     xml = re.sub(r"</(?:w:p|a:p|si)>", "\n", data.decode("utf-8", "replace"))
     return html.unescape(re.sub(r"<[^>]+>", "", xml)).splitlines()
@@ -149,6 +152,11 @@ def read_document_text(path: Path, limit: int | None = MAX_DOC_CHARS) -> str:
         try:
             return "\n".join(read_hwp_lines(path))[:limit]
         except HwpError:
+            return ""
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")[:limit]
+        except OSError:
             return ""
     lines: list[str] = []
     try:
@@ -199,6 +207,13 @@ def unmask_document(path: Path, table: dict[str, str]) -> int:
     """문서 파일 안의 자리표를 원래 값으로 되돌린다. 되돌린 자리표 개수를 돌려준다."""
     mapping = MaskTable({str(k): str(v) for k, v in table.items()})
     count = 0
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        raw = path.read_text(encoding="utf-8")
+        hits = [m for m in _PLACEHOLDER.finditer(raw) if m.group(0) in mapping.reverse]
+        if hits:
+            restored = _PLACEHOLDER.sub(lambda m: mapping.reverse.get(m.group(0), m.group(0)), raw)
+            path.write_text(restored, encoding="utf-8")
+        return len(hits)
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
         blobs = {i.filename: z.read(i.filename) for i in infos}
