@@ -22,6 +22,8 @@ export function MemoEditor({ path, register }: Props) {
   const latest = useRef("");
   const dirty = useRef(false);
   const ready = useRef(false);
+  // 에이전트 결과를 보여 주면서 초안으로만 남겨 둔 입력. 결과를 저장해도 지우지 않는다.
+  const held = useRef<string | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const url = `/api/memo?path=${encodeURIComponent(path)}`;
 
@@ -46,7 +48,7 @@ export function MemoEditor({ path, register }: Props) {
         if (!res.ok) throw new Error("save");
         if (latest.current === sending) {
           dirty.current = false;
-          drafts.delete(path);
+          if (drafts.get(path) !== held.current) drafts.delete(path);
         }
         setMessage("저장했어요.");
         return true;
@@ -75,6 +77,7 @@ export function MemoEditor({ path, register }: Props) {
         // 에이전트 결과 재로드면 결과를 보여 주고, 남은 입력은 초안으로만 둔다.
         const agent = takeAgentReload(path);
         const keep = agent ? undefined : draft;
+        held.current = agent && draft !== saved ? draft : undefined;
         latest.current = keep ?? saved;
         dirty.current = keep !== undefined && keep !== saved;
         ready.current = true;
