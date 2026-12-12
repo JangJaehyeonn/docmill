@@ -130,10 +130,15 @@ export function MemoEditor({ path, register }: Props) {
         </button>
         {message && <span className="hint">{message}</span>}
       </div>
-      <label className="memo-label">
-        메모
-        <textarea value={text} disabled={!loaded} onChange={(e) => onChange(e.target.value)} />
-      </label>
+      {/* 내용을 다 읽은 뒤에 입력란을 보인다. 빈 입력란이 먼저 보이면 읽기 전 값을 읽거나 덮을 수 있다. */}
+      {loaded ? (
+        <label className="memo-label">
+          메모
+          <textarea value={text} onChange={(e) => onChange(e.target.value)} />
+        </label>
+      ) : (
+        <p className="hint">메모를 불러오는 중…</p>
+      )}
     </div>
   );
 }
