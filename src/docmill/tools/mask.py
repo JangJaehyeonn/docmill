@@ -13,6 +13,7 @@ import html
 import json
 import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -155,9 +156,10 @@ def read_document_text(path: Path, limit: int | None = MAX_DOC_CHARS) -> str:
         except HwpError:
             return ""
     if path.suffix.lower() in TEXT_SUFFIXES:
+        # 메모는 UTF-8만 지원한다. 다른 인코딩은 글자가 깨진 채 넘기지 않고 읽지 않는다.
         try:
-            return path.read_text(encoding="utf-8", errors="replace")[:limit]
-        except OSError:
+            return path.read_text(encoding="utf-8")[:limit]
+        except (OSError, UnicodeDecodeError):
             return ""
     lines: list[str] = []
     try:
@@ -206,10 +208,10 @@ def mask_documents(request: dict[str, Any]) -> dict[str, Any]:
 
 def _write_text_atomic(path: Path, text: str) -> None:
     """같은 폴더의 임시 파일에 다 쓴 뒤 교체한다. 실패하면 원본은 그대로 둔다."""
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.docmill-tmp")
     mode = path.stat().st_mode & 0o7777
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".docmill-tmp")
+    tmp = Path(name)
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
         os.chmod(tmp, mode)
@@ -224,8 +226,11 @@ def unmask_document(path: Path, table: dict[str, str]) -> int:
     mapping = MaskTable({str(k): str(v) for k, v in table.items()})
     count = 0
     if path.suffix.lower() in TEXT_SUFFIXES:
-        with path.open(encoding="utf-8", newline="") as fh:
-            raw = fh.read()
+        try:
+            with path.open(encoding="utf-8", newline="") as fh:
+                raw = fh.read()
+        except UnicodeDecodeError:
+            return 0  # UTF-8 이 아닌 메모는 가려서 넘기지 않았으므로 되돌릴 것도 없다.
         hits = [m for m in _PLACEHOLDER.finditer(raw) if m.group(0) in mapping.reverse]
         if hits:
             restored = _PLACEHOLDER.sub(lambda m: mapping.reverse.get(m.group(0), m.group(0)), raw)

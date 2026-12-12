@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -87,5 +87,17 @@ describe("onlyoffice helpers", () => {
     await Promise.all([replaceFile(target, Buffer.from("one")), replaceFile(target, Buffer.from("two"))]);
     expect(["one", "two"]).toContain(readFileSync(target, "utf-8"));
     expect(readdirSync(dir)).toEqual(["a.xlsx"]);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the target mode and uses default mode for new files", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "studio-oo-"));
+    const kept = path.join(dir, "kept.md");
+    writeFileSync(kept, "old", { mode: 0o640 });
+    chmodSync(kept, 0o640);
+    await replaceFile(kept, Buffer.from("new"));
+    expect(statSync(kept).mode & 0o777).toBe(0o640);
+    const fresh = path.join(dir, "fresh.md");
+    await replaceFile(fresh, Buffer.from("new"));
+    expect(statSync(fresh).mode & 0o777).toBe(0o666 & ~process.umask());
   });
 });

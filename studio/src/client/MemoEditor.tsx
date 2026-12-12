@@ -12,6 +12,11 @@ const queues = new Map<string, Promise<unknown>>();
 /** 저장하지 못한 입력 초안. 탭이 닫혀도 다시 열면 이어서 쓸 수 있다. */
 const drafts = new Map<string, string>();
 
+const LOAD_FAILED = "메모를 불러오지 못했어요.";
+
+/** 서버가 알려준 불러오기 실패 이유. */
+class MemoLoadError extends Error {}
+
 function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
   const run = (queues.get(key) ?? Promise.resolve()).then(task, task);
   queues.set(key, run.catch(() => undefined));
@@ -62,13 +67,14 @@ export function MemoEditor({ path, register }: Props) {
     let stopped = false;
     fetch(url)
       .then(async (r) => {
-        const b = (await r.json()) as { text?: unknown };
-        if (!r.ok || typeof b.text !== "string") throw new Error("load");
-        return b.text;
+        const b = (await r.json()) as { text?: unknown; error?: unknown };
+        if (r.ok && typeof b.text === "string") return b.text;
+        throw new MemoLoadError(typeof b.error === "string" ? b.error : LOAD_FAILED);
       })
       .then((saved) => {
         if (stopped) return;
         const draft = drafts.get(path);
+        if (draft === saved) drafts.delete(path);
         latest.current = draft ?? saved;
         dirty.current = draft !== undefined && draft !== saved;
         ready.current = true;
@@ -76,8 +82,8 @@ export function MemoEditor({ path, register }: Props) {
         setLoaded(true);
         if (dirty.current) setMessage("저장하지 못한 입력이 남아 있어요. 저장 버튼을 눌러 주세요.");
       })
-      .catch(() => {
-        if (!stopped) setMessage("메모를 불러오지 못했어요.");
+      .catch((err: unknown) => {
+        if (!stopped) setMessage(err instanceof MemoLoadError ? err.message : LOAD_FAILED);
       });
     return () => {
       stopped = true;

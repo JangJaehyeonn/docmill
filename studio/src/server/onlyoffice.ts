@@ -118,7 +118,8 @@ export async function replaceFile(target: string, data: Buffer): Promise<void> {
     `.${path.basename(target)}.${randomUUID()}.docmill-tmp`,
   );
   try {
-    await fs.writeFile(tmp, data);
+    // 기존 파일이 있으면 0600 으로 만든 뒤 원래 권한을 입히고, 새 파일이면 umask 기본 권한을 쓴다.
+    await fs.writeFile(tmp, data, mode === undefined ? {} : { mode: 0o600 });
     if (mode !== undefined) await fs.chmod(tmp, mode);
     await fs.rename(tmp, target);
   } catch (err) {

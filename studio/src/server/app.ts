@@ -313,7 +313,15 @@ async function memoFile(
     throw err;
   }
   if (req.method === "GET") {
-    return sendJson(res, 200, { text: await fs.readFile(abs, "utf-8") });
+    const data = await fs.readFile(abs);
+    let text: string;
+    try {
+      // 다른 인코딩을 대체 문자로 바꿔 열면 저장할 때 원본이 깨지므로 UTF-8 만 연다.
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+      return sendJson(res, 415, { error: "UTF-8 텍스트 메모만 열 수 있습니다." });
+    }
+    return sendJson(res, 200, { text });
   }
   if (req.method === "PUT") {
     if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
