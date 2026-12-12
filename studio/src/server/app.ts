@@ -38,7 +38,7 @@ import { isHwpFile, serveRhwp } from "./rhwp.js";
 import { fetchSimilar } from "./similar.js";
 import { fetchSuggestions } from "./suggest.js";
 import { readSettings, settingsLines, writeSettings } from "./settings.js";
-import { listFiles, resolveInWorkspace, WorkspaceError } from "./workspace.js";
+import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError } from "./workspace.js";
 import { sentenceRefs } from "./sentences.js";
 
 export interface AppOptions {
@@ -208,6 +208,8 @@ async function handleApi(
       throw err;
     }
   }
+  if (pathname === "/api/memo/new" && req.method === "POST") return newMemo(opts, req, res);
+  if (pathname === "/api/memo") return memoFile(opts, req, res, query);
   if (req.method === "GET" && pathname === "/api/settings") {
     return sendJson(res, 200, await readSettings(await fs.realpath(opts.workspace)));
   }
@@ -278,6 +280,83 @@ async function handleApi(
     return forceSave(opts, res, query);
   }
   sendJson(res, 404, { error: "알 수 없는 요청입니다." });
+}
+
+/** 새 메모를 만든다: 작업 폴더 안에 `<이름>.md` 빈 파일. */
+async function newMemo(opts: AppOptions, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+  }
+  const body = await readJsonObject(req);
+  if (body === null) return sendJson(res, 400, { error: "요청 형식이 맞지 않습니다." });
+  let rel: string;
+  try {
+    rel = await createMemo(opts.workspace, typeof body.name === "string" ? body.name : "");
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 400, { error: err.message });
+    throw err;
+  }
+  try {
+    await addRecent(opts.recentFile, await fs.realpath(opts.workspace), rel);
+  } catch (err) {
+    // 메모는 이미 만들어졌으므로 최근 기록 실패는 기록만 하고 생성 결과를 돌려준다.
+    console.error("최근 파일 기록 실패:", err);
+  }
+  sendJson(res, 200, { path: rel, name: path.posix.basename(rel) });
+}
+
+/** 메모가 아직 있을 때만 내용을 교체한다. 없으면 만들지 않고 false 를 돌려준다. */
+export async function writeExistingMemo(abs: string, data: Buffer): Promise<boolean> {
+  try {
+    if (!(await fs.lstat(abs)).isFile()) return false;
+  } catch {
+    return false;
+  }
+  await replaceFile(abs, data);
+  return true;
+}
+
+/** 메모 읽기(GET)와 저장(PUT, JSON `{text}`). */
+async function memoFile(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  query: URLSearchParams,
+): Promise<void> {
+  let abs: string;
+  try {
+    abs = await resolveMemo(opts.workspace, query.get("path") ?? "");
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 403, { error: err.message });
+    throw err;
+  }
+  if (req.method === "GET") {
+    const data = await fs.readFile(abs);
+    let text: string;
+    try {
+      // 다른 인코딩을 대체 문자로 바꿔 열면 저장할 때 원본이 깨지므로 UTF-8 만 연다.
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(data);
+    } catch {
+      return sendJson(res, 415, { error: "UTF-8 텍스트 메모만 열 수 있습니다." });
+    }
+    return sendJson(res, 200, { text });
+  }
+  if (req.method === "PUT") {
+    if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+      return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+    }
+    const body = await readJsonObject(req);
+    if (body === null || typeof body.text !== "string") {
+      return sendJson(res, 400, { error: "저장할 내용이 없습니다." });
+    }
+    const data = Buffer.from(body.text, "utf-8");
+    const rel = path.relative(await fs.realpath(opts.workspace), abs).split(path.sep).join("/");
+    // 휴지통 이동과 같은 잠금 안에서 확인하고 교체해, 지운 메모를 되살리지 않는다.
+    const saved = await withFileLock(rel, () => writeExistingMemo(abs, data));
+    if (!saved) return sendJson(res, 404, { error: "메모 파일이 없어 저장하지 못했습니다." });
+    return sendJson(res, 200, { ok: true });
+  }
+  sendJson(res, 405, { error: "지원하지 않는 요청입니다." });
 }
 
 /** 미리보기 적용·취소. 서버가 만든 미리보기 ID 만 받는다. */

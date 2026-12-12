@@ -107,3 +107,15 @@ def test_mask_documents_and_unmask_document(tmp_path: Path) -> None:
     assert unmask_document(out, result["table"]) == 4
     assert SENTENCE in mask.read_document_text(out)
     assert unmask_document(out, result["table"]) == 0
+
+
+def test_text_memo_is_masked_and_restored(tmp_path: Path) -> None:
+    memo = tmp_path / "메모.md"
+    memo.write_text("연락처 010-1234-5678 로 전화", encoding="utf-8")
+    out = mask_documents({"paths": [str(memo)], "message": "", "names": []})
+    text = out["documents"][0]["text"]
+    assert "010-1234-5678" not in text
+    assert "[전화번호1]" in text
+    memo.write_text(text, encoding="utf-8")
+    assert unmask_document(memo, out["table"]) == 1
+    assert memo.read_text(encoding="utf-8") == "연락처 010-1234-5678 로 전화"

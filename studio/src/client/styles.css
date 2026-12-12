@@ -410,3 +410,8 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 .file-row { display: flex; align-items: center; gap: 2px; }
 .file-row .file { flex: 1; min-width: 0; }
 .file-delete { padding: 2px 8px; }
+
+.memo-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.memo-label { flex: 1; display: flex; flex-direction: column; gap: 4px; padding: 8px; }
+.memo-label textarea { flex: 1; min-height: 200px; font: inherit; resize: none; }
+.memo-new { display: flex; flex-direction: column; gap: 4px; }

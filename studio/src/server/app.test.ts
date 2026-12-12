@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { format } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApp, isLoopback } from "./app";
+import { createApp, isLoopback, writeExistingMemo } from "./app";
 
 let lastWorkspace = "";
 
@@ -369,6 +369,57 @@ describe("createApp", () => {
     expect(((await (await fetch(url)).json()) as { department: string }).department).toBe("영업팀");
     expect((await put("{}")).status).toBe(200);
     expect(((await (await fetch(url)).json()) as { department: string }).department).toBe("");
+  });
+
+  it("메모 생성·저장은 JSON 객체 본문만 받고 아니면 400을 돌려준다", async () => {
+    server = makeApp();
+    const port = await listen(server);
+    const post = (body: string): Promise<Response> =>
+      fetch(`http://127.0.0.1:${port}/api/memo/new`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+    for (const bad of ["null", "[]", '"x"', "{"]) expect((await post(bad)).status).toBe(400);
+    expect((await post(JSON.stringify({ name: "회의" }))).status).toBe(200);
+    const put = (body: string): Promise<Response> =>
+      fetch(`http://127.0.0.1:${port}/api/memo?path=${encodeURIComponent("회의.md")}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body,
+      });
+    for (const bad of ["null", "[]", "{"]) expect((await put(bad)).status).toBe(400);
+    expect((await put(JSON.stringify({ text: "안녕" }))).status).toBe(200);
+    expect(readFileSync(path.join(lastWorkspace, "회의.md"), "utf-8")).toBe("안녕");
+  });
+
+  it("최근 기록에 실패해도 만든 메모의 경로를 돌려준다", async () => {
+    server = makeApp();
+    const port = await listen(server);
+    // 최근 기록 파일 자리에 폴더를 두어 기록이 실패하게 한다.
+    mkdirSync(path.join(path.dirname(lastWorkspace), "recent.json"));
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/memo/new`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "기록" }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ path: "기록.md", name: "기록.md" });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("지워진 메모는 저장으로 되살리지 않는다", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "studio-memo-"));
+    const target = path.join(dir, "gone.md");
+    expect(await writeExistingMemo(target, Buffer.from("x"))).toBe(false);
+    expect(() => readFileSync(target)).toThrow();
+    writeFileSync(target, "a");
+    expect(await writeExistingMemo(target, Buffer.from("b"))).toBe(true);
+    expect(readFileSync(target, "utf-8")).toBe("b");
   });
 
   it("편집기가 열리지 않은 파일의 저장 요청은 409를 돌려준다", async () => {

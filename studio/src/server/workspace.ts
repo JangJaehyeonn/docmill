@@ -2,7 +2,10 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 /** 열 수 있는 문서 확장자. */
-export const DOC_EXTENSIONS = [".xlsx", ".pptx", ".docx", ".hwp", ".hwpx"];
+export const DOC_EXTENSIONS = [".xlsx", ".pptx", ".docx", ".hwp", ".hwpx", ".md", ".txt"];
+
+/** 메모 탭으로 여는 글자 파일 확장자. */
+export const MEMO_EXTENSIONS = [".md", ".txt"];
 
 export class WorkspaceError extends Error {}
 
@@ -34,7 +37,7 @@ export async function resolveInWorkspace(workspace: string, requested: string): 
     throw new WorkspaceError("파일이 아니라 폴더입니다. 작업 폴더 안의 문서 파일을 고르세요.");
   }
   if (!DOC_EXTENSIONS.includes(path.extname(real).toLowerCase())) {
-    throw new WorkspaceError("지원하지 않는 파일 형식입니다 (xlsx, pptx, docx, hwp, hwpx).");
+    throw new WorkspaceError("지원하지 않는 파일 형식입니다 (xlsx, pptx, docx, hwp, hwpx, md, txt).");
   }
   return path.relative(root, real).split(path.sep).join("/");
 }
@@ -68,4 +71,38 @@ export async function listFiles(workspace: string): Promise<string[]> {
   }
   await walk(root);
   return found.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * 새 메모 이름으로 작업 폴더 안에 빈 `<이름>.md` 파일을 만든다. 만든 상대 경로를 돌려준다.
+ * 이름에 경로 구분자가 있거나 이미 있는 파일이면 한국어 사유와 함께 WorkspaceError 를 던진다.
+ */
+export async function createMemo(workspace: string, rawName: string): Promise<string> {
+  const name = rawName.trim();
+  if (name === "") throw new WorkspaceError("메모 이름을 입력하세요.");
+  if (/[\\/\0]/.test(name) || name === "." || name === ".." || name.startsWith(".")) {
+    throw new WorkspaceError("작업 폴더 밖이거나 쓸 수 없는 이름입니다. 폴더 구분 없이 이름만 적어 주세요.");
+  }
+  const file = /\.(md|txt)$/i.test(name) ? name : `${name}.md`;
+  const root = await fs.realpath(workspace);
+  const target = path.join(root, file);
+  if (!isInside(root, target)) throw new WorkspaceError("작업 폴더 밖의 경로는 열 수 없습니다.");
+  try {
+    await fs.writeFile(target, "", { flag: "wx" });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new WorkspaceError("같은 이름의 파일이 이미 있습니다.");
+    }
+    throw new WorkspaceError("메모 파일을 만들지 못했습니다. 이름을 바꿔 보세요.");
+  }
+  return file;
+}
+
+/** 요청 경로가 메모(.md·.txt)인지 확인하고 실제 절대 경로를 돌려준다. */
+export async function resolveMemo(workspace: string, requested: string): Promise<string> {
+  const rel = await resolveInWorkspace(workspace, requested);
+  if (!MEMO_EXTENSIONS.includes(path.extname(rel).toLowerCase())) {
+    throw new WorkspaceError("메모 파일(.md, .txt)이 아닙니다.");
+  }
+  return path.join(await fs.realpath(workspace), ...rel.split("/"));
 }
