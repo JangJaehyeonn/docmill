@@ -7,7 +7,7 @@ import { createLatestGate } from "./similar";
 import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOfficeSynced } from "./officeSync";
 import { HwpEditor } from "./HwpEditor";
 import { MemoEditor } from "./MemoEditor";
-import { isMemoPath } from "./memo";
+import { isMemoPath, markAgentReload, requestNewMemo } from "./memo";
 import {
   beginSave,
   endSave,
@@ -213,20 +213,16 @@ export function App() {
   );
 
   const createNewMemo = async (): Promise<void> => {
-    const res = await fetch("/api/memo/new", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: memoName }),
-    });
-    const body = (await res.json()) as { path?: string; name?: string; error?: string };
-    if (!res.ok || !body.path || !body.name) {
-      setMemoError(body.error ?? "메모를 만들지 못했어요.");
+    const result = await requestNewMemo(memoName);
+    if ("error" in result) {
+      // 입력한 이름은 그대로 두어 다시 시도할 수 있게 한다.
+      setMemoError(result.error);
       return;
     }
     setMemoError(null);
     setMemoNaming(false);
     setMemoName("");
-    const file = { path: body.path, name: body.name };
+    const file = { path: result.path, name: result.name };
     setTabState((s) => openTab(s, file));
     await refreshOrReport();
   };
@@ -254,6 +250,8 @@ export function App() {
           openChain.current = openChain.current.then(() => setTabState((s) => openTab(s, tab)));
         }
         if (!isHwpPath(p)) {
+          // 메모 편집기는 재로드로 내려갈 때 종료 저장 대신 입력을 초안으로만 남긴다.
+          if (isMemoPath(p)) markAgentReload(p);
           reloadTab(p);
         } else {
           // 저장하지 않은 편집이 있으면 자동으로 교체하지 않고 사용자에게 고르게 한다.

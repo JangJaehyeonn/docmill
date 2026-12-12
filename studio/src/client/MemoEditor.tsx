@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { MEMO_AUTOSAVE_MS } from "./memo";
+import { enqueueMemo, isAgentReload, MEMO_AUTOSAVE_MS, memoDrafts as drafts, takeAgentReload } from "./memo";
 
 interface Props {
   path: string;
@@ -7,21 +7,12 @@ interface Props {
   register: (path: string, flush: (() => Promise<boolean>) | null) => void;
 }
 
-/** 메모별 저장 대기열: 앞선 저장이 끝난 뒤에 다음 저장을 보낸다. */
-const queues = new Map<string, Promise<unknown>>();
-/** 저장하지 못한 입력 초안. 탭이 닫혀도 다시 열면 이어서 쓸 수 있다. */
-const drafts = new Map<string, string>();
-
 const LOAD_FAILED = "메모를 불러오지 못했어요.";
+const AGENT_RELOADED =
+  "에이전트가 바꾼 내용을 불러왔어요. 저장하지 않은 입력은 덮어쓰지 않고 초안으로 남겼어요. 탭을 닫았다 다시 열면 이어서 쓸 수 있어요.";
 
 /** 서버가 알려준 불러오기 실패 이유. */
 class MemoLoadError extends Error {}
-
-function enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(key) ?? Promise.resolve()).then(task, task);
-  queues.set(key, run.catch(() => undefined));
-  return run;
-}
 
 /** 단순 메모 편집기: 글자 입력란과 저장 버튼, 입력이 멈추고 1초 뒤 자동 저장. */
 export function MemoEditor({ path, register }: Props) {
@@ -39,7 +30,12 @@ export function MemoEditor({ path, register }: Props) {
     timer.current = null;
     // 불러오기 전에는 빈 내용으로 기존 메모를 덮어쓰지 않도록 거부한다.
     if (!ready.current) return false;
-    return enqueue(path, async () => {
+    return enqueueMemo(path, async () => {
+      // 에이전트 결과를 다시 불러오는 중이면 대기 중이던 저장도 결과를 덮지 않는다.
+      if (isAgentReload(path)) {
+        if (dirty.current) drafts.set(path, latest.current);
+        return false;
+      }
       const sending = latest.current;
       try {
         const res = await fetch(url, {
@@ -65,22 +61,27 @@ export function MemoEditor({ path, register }: Props) {
 
   useEffect(() => {
     let stopped = false;
-    fetch(url)
-      .then(async (r) => {
-        const b = (await r.json()) as { text?: unknown; error?: unknown };
-        if (r.ok && typeof b.text === "string") return b.text;
-        throw new MemoLoadError(typeof b.error === "string" ? b.error : LOAD_FAILED);
-      })
+    // 같은 메모의 앞선 저장이 끝난 뒤에 읽어야 오래된 내용으로 초안을 덮지 않는다.
+    enqueueMemo(path, async () => {
+      const r = await fetch(url);
+      const b = (await r.json()) as { text?: unknown; error?: unknown };
+      if (r.ok && typeof b.text === "string") return b.text;
+      throw new MemoLoadError(typeof b.error === "string" ? b.error : LOAD_FAILED);
+    })
       .then((saved) => {
         if (stopped) return;
         const draft = drafts.get(path);
         if (draft === saved) drafts.delete(path);
-        latest.current = draft ?? saved;
-        dirty.current = draft !== undefined && draft !== saved;
+        // 에이전트 결과 재로드면 결과를 보여 주고, 남은 입력은 초안으로만 둔다.
+        const agent = takeAgentReload(path);
+        const keep = agent ? undefined : draft;
+        latest.current = keep ?? saved;
+        dirty.current = keep !== undefined && keep !== saved;
         ready.current = true;
         setText(latest.current);
         setLoaded(true);
-        if (dirty.current) setMessage("저장하지 못한 입력이 남아 있어요. 저장 버튼을 눌러 주세요.");
+        if (agent && draft !== undefined && draft !== saved) setMessage(AGENT_RELOADED);
+        else if (dirty.current) setMessage("저장하지 못한 입력이 남아 있어요. 저장 버튼을 눌러 주세요.");
       })
       .catch((err: unknown) => {
         if (!stopped) setMessage(err instanceof MemoLoadError ? err.message : LOAD_FAILED);
@@ -94,6 +95,13 @@ export function MemoEditor({ path, register }: Props) {
     register(path, flush);
     return () => {
       register(path, null);
+      if (isAgentReload(path)) {
+        // 에이전트 결과를 다시 불러올 때는 종료 저장으로 결과를 덮지 않고 초안으로만 남긴다.
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = null;
+        if (dirty.current) drafts.set(path, latest.current);
+        return;
+      }
       // 탭을 닫거나 바꿀 때 아직 저장하지 않은 입력은 저장한다.
       if (dirty.current) {
         drafts.set(path, latest.current);
