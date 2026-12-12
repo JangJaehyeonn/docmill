@@ -6,6 +6,8 @@ import { SettingsPanel } from "./SettingsPanel";
 import { createLatestGate } from "./similar";
 import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOfficeSynced } from "./officeSync";
 import { HwpEditor } from "./HwpEditor";
+import { MemoEditor } from "./MemoEditor";
+import { isMemoPath } from "./memo";
 import {
   beginSave,
   endSave,
@@ -93,6 +95,14 @@ export function App() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [trashNotice, setTrashNotice] = useState<{ path: string; trash: string } | null>(null);
   const [trashError, setTrashError] = useState<string | null>(null);
+  const [memoNaming, setMemoNaming] = useState(false);
+  const [memoName, setMemoName] = useState("");
+  const [memoError, setMemoError] = useState<string | null>(null);
+  const memoFlushers = useRef<Record<string, () => Promise<boolean>>>({});
+  const registerMemo = useCallback((p: string, flush: (() => Promise<boolean>) | null) => {
+    if (flush) memoFlushers.current[p] = flush;
+    else delete memoFlushers.current[p];
+  }, []);
   const dragged = useRef<DraggedRange | null>(null);
   const droppingRef = useRef(false);
   const refreshingRef = useRef(false);
@@ -202,6 +212,25 @@ export function App() {
     [refreshOrReport],
   );
 
+  const createNewMemo = async (): Promise<void> => {
+    const res = await fetch("/api/memo/new", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: memoName }),
+    });
+    const body = (await res.json()) as { path?: string; name?: string; error?: string };
+    if (!res.ok || !body.path || !body.name) {
+      setMemoError(body.error ?? "메모를 만들지 못했어요.");
+      return;
+    }
+    setMemoError(null);
+    setMemoNaming(false);
+    setMemoName("");
+    const file = { path: body.path, name: body.name };
+    setTabState((s) => openTab(s, file));
+    await refreshOrReport();
+  };
+
   // 에이전트 결과의 파일: 열려 있는 탭이면 다시 불러오고, 아니면 새 탭으로 연다.
   const tabsRef = useRef(tabState);
   tabsRef.current = tabState;
@@ -241,7 +270,7 @@ export function App() {
   // 열린 문서와 연결된 원본(provenance)이 저장되면 [새 숫자로 고치기]를 제안한다 (FR-37).
   const tabPaths = tabState.tabs.map((t) => t.path).join("\n");
   useEffect(() => {
-    const docs = tabPaths ? tabPaths.split("\n") : [];
+    const docs = tabPaths ? tabPaths.split("\n").filter((d) => !isMemoPath(d)) : [];
     let stopped = false;
     let busy = false;
     const check = async (): Promise<void> => {
@@ -275,7 +304,7 @@ export function App() {
   useEffect(() => {
     setSentenceRefs([]);
     setSentenceMessage(null);
-    if (!activePath) return;
+    if (!activePath || isMemoPath(activePath)) return;
     let stopped = false;
     getJson<unknown>(`/api/sentences?path=${encodeURIComponent(activePath)}`)
       .then((body) => {
@@ -353,6 +382,7 @@ export function App() {
   const active = tabState.tabs.find((t) => t.path === tabState.active);
   const activeOffice = active ? /\.(xlsx|pptx|docx)$/i.test(active.path) : false;
   const activeHwp = active ? isHwpPath(active.path) : false;
+  const activeMemo = active ? isMemoPath(active.path) : false;
   const activeEditing = activeOffice || activeHwp;
   const activeState = active ? editorStates[active.path] : undefined;
 
@@ -387,6 +417,10 @@ export function App() {
 
   const save = async (path: string): Promise<SaveResult> => {
     if (isHwpPath(path)) return (await saveHwp(path)) ? "saved" : "failed";
+    if (isMemoPath(path)) {
+      const flush = memoFlushers.current[path];
+      return !flush || (await flush()) ? "saved" : "failed";
+    }
     const prev = officeSaveQueue.current[path] ?? Promise.resolve();
     const run = prev.then(() => saveOffice(path));
     const tail = run.catch(() => undefined);
@@ -747,6 +781,37 @@ export function App() {
               설정
             </button>
           </div>
+          {memoNaming ? (
+            <form
+              className="memo-new"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void createNewMemo();
+              }}
+            >
+              <label>
+                이름
+                <input value={memoName} autoFocus onChange={(e) => setMemoName(e.target.value)} />
+              </label>
+              <button type="submit" className="primary">
+                만들기
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMemoNaming(false);
+                  setMemoError(null);
+                }}
+              >
+                취소
+              </button>
+              {memoError && <p role="alert" className="alert">{memoError}</p>}
+            </form>
+          ) : (
+            <button type="button" onClick={() => setMemoNaming(true)}>
+              새 메모
+            </button>
+          )}
           <h2 className="side-title">작업 폴더 파일</h2>
           <ul aria-label="문서 파일 목록" className="file-list">
             {files.map((f) => (
@@ -898,6 +963,12 @@ export function App() {
                 onState={(s) => setEditorStates((m) => ({ ...m, [active.path]: s }))}
               />
             </>
+          ) : active && activeMemo ? (
+            <MemoEditor
+              key={`${active.path}#${reloads[active.path] ?? 0}`}
+              path={active.path}
+              register={registerMemo}
+            />
           ) : active ? (
             <p className="hint">{active.name} — 문서 화면은 다음 단계에서 연결됩니다.</p>
           ) : (

@@ -1,17 +1,17 @@
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { addRecent, listRecent } from "./recent";
-import { listFiles, resolveInWorkspace, WorkspaceError } from "./workspace";
+import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError } from "./workspace";
 
 function setup(): { root: string; outside: string } {
-  const base = mkdtempSync(path.join(tmpdir(), "studio-"));
+  const base = realpathSync(mkdtempSync(path.join(tmpdir(), "studio-")));
   const root = path.join(base, "ws");
   mkdirSync(root);
   writeFileSync(path.join(root, "b.docx"), "x");
   writeFileSync(path.join(root, "a.xlsx"), "x");
-  writeFileSync(path.join(root, "note.txt"), "x");
+  writeFileSync(path.join(root, "note.csv"), "x");
   const outside = path.join(base, "secret.docx");
   writeFileSync(outside, "x");
   return { root, outside };
@@ -53,7 +53,32 @@ describe("workspace", () => {
 
   it("rejects unsupported types", async () => {
     const { root } = setup();
-    await expect(resolveInWorkspace(root, "note.txt")).rejects.toThrow("지원하지 않는");
+    await expect(resolveInWorkspace(root, "note.csv")).rejects.toThrow("지원하지 않는");
+  });
+});
+
+describe("memo", () => {
+  it("lists and resolves md and txt files", async () => {
+    const { root } = setup();
+    writeFileSync(path.join(root, "todo.txt"), "할 일");
+    expect(await listFiles(root)).toContain("todo.txt");
+    expect(await resolveMemo(root, "todo.txt")).toBe(path.join(root, "todo.txt"));
+    await expect(resolveMemo(root, "a.xlsx")).rejects.toThrow("메모 파일");
+  });
+
+  it("creates an empty md file named after the memo", async () => {
+    const { root } = setup();
+    expect(await createMemo(root, "회의 메모")).toBe("회의 메모.md");
+    expect(await listFiles(root)).toContain("회의 메모.md");
+  });
+
+  it("rejects names outside the workspace, empty names and duplicates", async () => {
+    const { root } = setup();
+    await expect(createMemo(root, "../x")).rejects.toThrow(WorkspaceError);
+    await expect(createMemo(root, "a/b")).rejects.toThrow("작업 폴더");
+    await expect(createMemo(root, "  ")).rejects.toThrow("이름");
+    await createMemo(root, "dup");
+    await expect(createMemo(root, "dup")).rejects.toThrow("이미");
   });
 });
 

@@ -11,7 +11,9 @@ from __future__ import annotations
 import bisect
 import html
 import json
+import os
 import re
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -138,6 +140,9 @@ def unmask_text(text: str) -> str:
 # --- studio 연결용 (CLI) -------------------------------------------------------------
 
 
+TEXT_SUFFIXES = (".md", ".txt")
+
+
 def _xml_lines(data: bytes) -> list[str]:
     xml = re.sub(r"</(?:w:p|a:p|si)>", "\n", data.decode("utf-8", "replace"))
     return html.unescape(re.sub(r"<[^>]+>", "", xml)).splitlines()
@@ -149,6 +154,12 @@ def read_document_text(path: Path, limit: int | None = MAX_DOC_CHARS) -> str:
         try:
             return "\n".join(read_hwp_lines(path))[:limit]
         except HwpError:
+            return ""
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        # 메모는 UTF-8만 지원한다. 다른 인코딩은 글자가 깨진 채 넘기지 않고 읽지 않는다.
+        try:
+            return path.read_text(encoding="utf-8")[:limit]
+        except (OSError, UnicodeDecodeError):
             return ""
     lines: list[str] = []
     try:
@@ -195,10 +206,36 @@ def mask_documents(request: dict[str, Any]) -> dict[str, Any]:
     return {"documents": docs, "message": message, "table": table.reverse}
 
 
+def _write_text_atomic(path: Path, text: str) -> None:
+    """같은 폴더의 임시 파일에 다 쓴 뒤 교체한다. 실패하면 원본은 그대로 둔다."""
+    mode = path.stat().st_mode & 0o7777
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".docmill-tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        os.chmod(tmp, mode)
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def unmask_document(path: Path, table: dict[str, str]) -> int:
     """문서 파일 안의 자리표를 원래 값으로 되돌린다. 되돌린 자리표 개수를 돌려준다."""
     mapping = MaskTable({str(k): str(v) for k, v in table.items()})
     count = 0
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        try:
+            with path.open(encoding="utf-8", newline="") as fh:
+                raw = fh.read()
+        except UnicodeDecodeError:
+            return 0  # UTF-8 이 아닌 메모는 가려서 넘기지 않았으므로 되돌릴 것도 없다.
+        hits = [m for m in _PLACEHOLDER.finditer(raw) if m.group(0) in mapping.reverse]
+        if hits:
+            restored = _PLACEHOLDER.sub(lambda m: mapping.reverse.get(m.group(0), m.group(0)), raw)
+            _write_text_atomic(path, restored)
+        return len(hits)
     with zipfile.ZipFile(path) as z:
         infos = z.infolist()
         blobs = {i.filename: z.read(i.filename) for i in infos}
