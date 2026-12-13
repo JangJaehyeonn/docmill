@@ -2,7 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   canvasPoint,
   extendStroke,
+  claimDrawingDraft,
   getDrawingDraft,
+  markDrawingSaved,
   PAPER,
   queueDrawingSave,
   renderPlan,
@@ -28,6 +30,9 @@ export function DrawingEditor({ path, register }: Props) {
   // 획 목록이 바뀐 횟수와 마지막으로 저장한 번호. 둘이 다르면 저장하지 않은 획이 있다.
   const version = useRef(0);
   const savedVersion = useRef(0);
+  // 초안 소유 토큰(마운트 세대)과 초안 계보. 소유하지 않은 초안은 고치지 않는다.
+  const owner = useRef(0);
+  const epoch = useRef(0);
   const drawingNow = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
@@ -68,11 +73,12 @@ export function DrawingEditor({ path, register }: Props) {
   // 탭을 옮겨도 이어서 그릴 수 있게 지금 상태를 경로별 초안으로 남긴다.
   const remember = useCallback(() => {
     if (!base.current) return;
-    setDrawingDraft(path, {
+    setDrawingDraft(path, owner.current, {
       base: base.current,
       ops: ops.current,
       version: version.current,
       savedVersion: savedVersion.current,
+      epoch: epoch.current,
     });
   }, [path]);
 
@@ -87,7 +93,9 @@ export function DrawingEditor({ path, register }: Props) {
 
   useEffect(() => {
     let stopped = false;
-    const draft = getDrawingDraft(path);
+    const { token, draft } = claimDrawingDraft(path);
+    owner.current = token;
+    epoch.current = draft ? draft.epoch : token;
     if (draft) {
       // 저장하지 않은 획·되돌리기 기록이 남은 초안이 있으면 디스크 그림 대신 그것으로 다시 연다.
       base.current = draft.base;
@@ -133,12 +141,22 @@ export function DrawingEditor({ path, register }: Props) {
     (onlyIfDirty: boolean): Promise<boolean> =>
       queueDrawingSave(path, async () => {
         const c = canvas.current;
+        // 이전 편집기가 끝낸 저장도 초안의 저장 번호로 반영한다.
+        const draft = getDrawingDraft(path);
+        if (draft && draft.epoch === epoch.current) {
+          savedVersion.current = Math.max(savedVersion.current, draft.savedVersion);
+        }
         if (onlyIfDirty && version.current === savedVersion.current) return true;
         if (!c || !base.current) return false;
         const at = version.current;
+        const mine = epoch.current;
         const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
         const ok = png !== null && (await saveDrawing(path, png));
-        if (ok) savedVersion.current = Math.max(savedVersion.current, at);
+        if (ok) {
+          savedVersion.current = Math.max(savedVersion.current, at);
+          // 초안의 획 목록은 소유한 편집기만 바꾸고, 저장 번호는 이 스냅샷 기준으로만 올린다.
+          markDrawingSaved(path, mine, at);
+        }
         remember();
         setMessage(ok ? "저장했어요." : "저장하지 못했어요. 다시 시도해 주세요.");
         return ok;

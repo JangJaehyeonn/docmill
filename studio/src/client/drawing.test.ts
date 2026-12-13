@@ -2,11 +2,14 @@ import { describe, expect, it, vi } from "vitest";
 import { applyEvent, setMemoStatus, type ChatItem } from "./chat";
 import {
   canvasPoint,
+  claimDrawingDraft,
   decideDrawingMemo,
+  discardDrawingDraft,
   ERASER_WIDTH,
   extendStroke,
   getDrawingDraft,
   isDrawingPath,
+  markDrawingSaved,
   PAPER,
   PEN_WIDTHS,
   queueDrawingSave,
@@ -139,11 +142,47 @@ describe("queueDrawingSave", () => {
 });
 
 describe("drawing drafts", () => {
+  const base = { width: 10, height: 10 } as unknown as ImageBitmap;
+
   it("탭을 옮겨도 경로별 초안(획·저장 상태)을 다시 꺼낼 수 있다", () => {
     expect(getDrawingDraft("d.png")).toBeUndefined();
-    const base = { width: 10, height: 10 } as unknown as ImageBitmap;
-    setDrawingDraft("d.png", { base, ops: [line(1), line(2)], version: 2, savedVersion: 0 });
+    const { token } = claimDrawingDraft("d.png");
+    setDrawingDraft("d.png", token, { base, ops: [line(1), line(2)], version: 2, savedVersion: 0, epoch: token });
     expect(getDrawingDraft("d.png")).toMatchObject({ ops: [line(1), line(2)], version: 2, savedVersion: 0 });
     expect(getDrawingDraft("e.png")).toBeUndefined();
+    // 탭을 다시 열면 새 편집기가 같은 초안을 이어 받는다.
+    expect(claimDrawingDraft("d.png").draft).toMatchObject({ ops: [line(1), line(2)] });
+  });
+
+  it("이전 편집기의 늦은 저장 완료는 새 편집기의 획을 덮지 않고 저장 번호만 올린다", () => {
+    const a = claimDrawingDraft("g.png").token;
+    setDrawingDraft("g.png", a, { base, ops: [line(1)], version: 1, savedVersion: 0, epoch: a });
+    // A 가 획 1개(version 1)를 저장하는 동안 탭을 왕복해 B 가 열리고 획을 더한다.
+    const claimed = claimDrawingDraft("g.png");
+    const b = claimed.token;
+    expect(claimed.draft?.epoch).toBe(a);
+    expect(setDrawingDraft("g.png", b, { base, ops: [line(1), line(2)], version: 2, savedVersion: 0, epoch: a })).toBe(true);
+    // A 의 저장이 끝난다: 저장 번호만 올리고, A 의 옛 획 목록으로는 덮지 못한다.
+    markDrawingSaved("g.png", a, 1);
+    expect(setDrawingDraft("g.png", a, { base, ops: [line(1)], version: 1, savedVersion: 1, epoch: a })).toBe(false);
+    expect(getDrawingDraft("g.png")).toMatchObject({ ops: [line(1), line(2)], version: 2, savedVersion: 1 });
+    // B 가 옛 저장 번호(0)로 초안을 남겨도 같은 계보의 저장 번호는 줄지 않는다.
+    setDrawingDraft("g.png", b, { base, ops: [line(1), line(2), line(3)], version: 3, savedVersion: 0, epoch: a });
+    expect(getDrawingDraft("g.png")).toMatchObject({ version: 3, savedVersion: 1 });
+  });
+
+  it("휴지통·새 그림으로 초안을 버리면 다시 열 때 디스크 그림을 읽고, 옛 편집기의 저장은 반영되지 않는다", () => {
+    const a = claimDrawingDraft("h.png").token;
+    setDrawingDraft("h.png", a, { base, ops: [line(1)], version: 1, savedVersion: 1, epoch: a });
+    discardDrawingDraft("h.png");
+    expect(getDrawingDraft("h.png")).toBeUndefined();
+    const reopened = claimDrawingDraft("h.png");
+    expect(reopened.draft).toBeUndefined();
+    // 옛 편집기 A 는 소유권도 계보도 잃었다.
+    expect(setDrawingDraft("h.png", a, { base, ops: [line(9)], version: 5, savedVersion: 5, epoch: a })).toBe(false);
+    const c = reopened.token;
+    setDrawingDraft("h.png", c, { base, ops: [], version: 0, savedVersion: 0, epoch: c });
+    markDrawingSaved("h.png", a, 5);
+    expect(getDrawingDraft("h.png")).toMatchObject({ ops: [], savedVersion: 0, epoch: c });
   });
 });

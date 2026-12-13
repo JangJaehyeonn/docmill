@@ -8,7 +8,7 @@ import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOffi
 import { HwpEditor } from "./HwpEditor";
 import { MemoEditor } from "./MemoEditor";
 import { DrawingEditor } from "./DrawingEditor";
-import { blankDrawingPng, isDrawingPath, requestNewDrawing } from "./drawing";
+import { blankDrawingPng, discardDrawingDraft, isDrawingPath, requestNewDrawing } from "./drawing";
 import { isMemoPath, markAgentReload, requestNewMemo } from "./memo";
 import {
   beginSave,
@@ -171,6 +171,8 @@ export function App() {
         return;
       }
       const moved = await postTrash("/api/trash", deleting.path);
+      // 지운 그림의 초안은 버린다. 같은 이름으로 새 그림을 만들면 새 png 를 읽어야 한다.
+      discardDrawingDraft(deleting.path);
       setTabState((s) => closeTab(s, deleting.path));
       setTrashNotice(moved);
       await refreshOrReport();
@@ -228,6 +230,8 @@ export function App() {
     setMemoError(null);
     setNaming(null);
     setMemoName("");
+    // 같은 경로에 남아 있던 옛 초안(휴지통으로 보낸 그림 등)이 새 그림을 가리지 않게 버린다.
+    discardDrawingDraft(result.path);
     const file = { path: result.path, name: result.name };
     setTabState((s) => openTab(s, file));
     await refreshOrReport();

@@ -132,18 +132,56 @@ export interface DrawingDraft<B = ImageBitmap> {
   version: number;
   /** 마지막으로 저장에 성공한 번호. version 과 다르면 저장하지 않은 획이 있다. */
   savedVersion: number;
+  /** 디스크에서 그림을 불러온 계보. 휴지통·새 그림으로 초안을 버리면 새 계보가 된다. */
+  epoch: number;
 }
 
 const drafts = new Map<string, DrawingDraft>();
+// 경로별로 지금 초안을 고칠 수 있는 편집기(마운트 세대). 탭을 다시 열면 새 편집기가 소유권을 가져간다.
+const draftOwners = new Map<string, number>();
+let nextDraftToken = 0;
 
 /** 경로의 초안을 꺼낸다 (없으면 undefined). */
 export function getDrawingDraft(path: string): DrawingDraft | undefined {
   return drafts.get(path);
 }
 
-/** 경로의 초안을 남긴다. 편집기가 닫혀도(탭 전환) 다시 열 때 이어서 그린다. */
-export function setDrawingDraft(path: string, draft: DrawingDraft): void {
-  drafts.set(path, draft);
+/**
+ * 편집기가 열릴 때 그 경로 초안의 소유권을 가져간다. 돌려준 토큰으로만 초안을 고칠 수 있어,
+ * 이전 편집기의 늦은 저장 완료가 새 편집기의 획을 덮지 못한다.
+ */
+export function claimDrawingDraft(path: string): { token: number; draft: DrawingDraft | undefined } {
+  nextDraftToken += 1;
+  draftOwners.set(path, nextDraftToken);
+  return { token: nextDraftToken, draft: drafts.get(path) };
+}
+
+/**
+ * 경로의 초안을 남긴다. 편집기가 닫혀도(탭 전환) 다시 열 때 이어서 그린다.
+ * 소유한 편집기가 아니면 남기지 않고 false. 같은 계보의 저장 번호는 줄이지 않는다.
+ */
+export function setDrawingDraft(path: string, token: number, draft: DrawingDraft): boolean {
+  if (draftOwners.get(path) !== token) return false;
+  const prev = drafts.get(path);
+  const saved = prev && prev.epoch === draft.epoch ? Math.max(prev.savedVersion, draft.savedVersion) : draft.savedVersion;
+  drafts.set(path, { ...draft, savedVersion: saved });
+  return true;
+}
+
+/**
+ * 저장이 끝났음을 초안에 적는다. 소유권과 상관없이 같은 계보 초안의 저장 번호만 올리고 획 목록은 건드리지 않는다.
+ */
+export function markDrawingSaved(path: string, epoch: number, version: number): void {
+  const draft = drafts.get(path);
+  if (draft && draft.epoch === epoch && draft.savedVersion < version) {
+    drafts.set(path, { ...draft, savedVersion: version });
+  }
+}
+
+/** 그림을 휴지통에 보냈거나 같은 경로에 새 그림을 만들 때 그 경로의 초안을 버린다 (다시 열면 디스크 그림을 읽는다). */
+export function discardDrawingDraft(path: string): void {
+  drafts.delete(path);
+  draftOwners.delete(path);
 }
 
 /** 그림을 PNG 로 저장한다. 성공하면 true. */
