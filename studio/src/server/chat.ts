@@ -76,7 +76,9 @@ export function escapeRulePath(p: string): string {
 /**
  * 기본 에이전트 명령(claude CLI + docmill MCP 서버).
  * `writable` 을 주면(그림 메모 세션, FR-67) docmill MCP 서버를 붙이지 않고 그 파일들에만 쓰기를 허락한다.
- * 그래야 사용자가 '읽은 내용 확인' 카드에서 적용하기 전에 에이전트가 memo_to_ppt·memo_to_xlsx 로 문서를 만들 수 없다.
+ * `--allowedTools` 는 허용을 더할 뿐이므로, 설정 파일의 MCP 서버는 `--strict-mcp-config` 로 무시하고
+ * `Bash`·모든 MCP 도구는 거부 규칙(허용 규칙보다 우선)으로 막는다. 그래야 사용자·프로젝트 설정에 허용 규칙이 있어도
+ * '읽은 내용 확인' 카드에서 적용하기 전에 에이전트가 memo_to_ppt·memo_to_xlsx·`docmill memo-doc` 로 문서를 만들 수 없다.
  */
 export function defaultAgentCommand(writable: string[] = []): string {
   const win = process.platform === "win32";
@@ -84,7 +86,8 @@ export function defaultAgentCommand(writable: string[] = []): string {
   if (writable.length > 0) {
     // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
     const rules = writable.map((p) => shellQuote(`Edit(/${escapeRulePath(p.split(path.sep).join("/")).replace(/^\/?/, "/")})`, win));
-    return `${head} --allowedTools ${rules.join(" ")}`;
+    const deny = ["Bash", "mcp__*"].map((t) => shellQuote(t, win)).join(" ");
+    return `${head} --strict-mcp-config --disallowedTools ${deny} --allowedTools ${rules.join(" ")}`;
   }
   const mcp = JSON.stringify({ mcpServers: { docmill: { command: "docmill", args: ["mcp"] } } });
   return `${head} --mcp-config ${shellQuote(mcp, win)} --allowedTools "mcp__docmill__*"`;

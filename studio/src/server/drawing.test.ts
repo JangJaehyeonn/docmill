@@ -91,6 +91,17 @@ describe("drawing helpers", () => {
     expect(cmd).toContain("Edit(//w/a.memo.md)");
   });
 
+  it("그림 세션은 설정 파일의 MCP 서버를 무시하고 Bash·MCP 도구를 거부 규칙으로 막는다", () => {
+    const cmd = defaultAgentCommand(["/w/a.memo.md"]);
+    expect(cmd).toContain("--strict-mcp-config");
+    const q = process.platform === "win32" ? '"' : "'";
+    expect(cmd).toContain(`--disallowedTools ${q}Bash${q} ${q}mcp__*${q} --allowedTools`);
+    // 메모 쓰기 허용은 그대로 둔다. 일반 문서 채팅은 거부 규칙 없이 기존 권한을 쓴다.
+    expect(cmd).toContain("Edit(");
+    expect(defaultAgentCommand()).not.toContain("--disallowedTools");
+    expect(defaultAgentCommand()).not.toContain("--strict-mcp-config");
+  });
+
   it("memo-doc 출력에서 경로나 오류를 읽는다", () => {
     expect(parseMemoDoc('{"path": "/w/결과/a.pptx", "run_id": "x"}')).toEqual({ path: "/w/결과/a.pptx" });
     expect(parseMemoDoc('{"error": "없는 숫자", "step": "verify_numbers"}')).toEqual({ error: "없는 숫자" });

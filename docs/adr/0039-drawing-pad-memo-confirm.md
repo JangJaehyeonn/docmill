@@ -14,7 +14,10 @@ studio에서 손으로 끄적인 그림을 PPT·엑셀로 옮기고 싶다. 그�
   그린 결과를 `PUT /api/drawing`(image/png)으로 통째로 바꾼다. 작업 폴더 목록·열기도 png를 받는다.
 - 그림 탭이 활성일 때 채팅을 보내면, 에이전트 입력에 그림 절대 경로와 "그림을 읽어 `<그림 이름>.memo.md`에 옮겨 적고
   문서는 만들지 말라"는 안내를 붙인다. 기본 claude 명령은 그림 세션에서 docmill MCP 서버를 붙이지 않고 그 메모 파일 하나에만 쓰기 권한(`Edit(//<경로>)`)을 준다.
-  그래서 사용자가 적용하기 전에는 에이전트가 memo_to_ppt·memo_to_xlsx로 문서를 만들 수 없다.
+  `--allowedTools`는 허용을 더할 뿐이라 사용자·프로젝트 설정의 허용 규칙과 설정 기반 MCP 서버는 그대로 남는다. 그래서 그림 세션에는
+  `--strict-mcp-config`(설정 파일의 MCP 서버를 읽지 않음)와 거부 규칙 `--disallowedTools Bash "mcp__*"`(어떤 허용 규칙보다 우선)를 더한다.
+  메모 쓰기(Edit/Write)와 그림 읽기(Read)는 그대로 쓸 수 있다.
+  그래서 사용자가 적용하기 전에는 에이전트가 memo_to_ppt·memo_to_xlsx나 `docmill memo-doc`으로 문서를 만들 수 없다.
   확인 카드 ID에는 카드를 만들 때 떠 둔 메모 사본(임시 폴더, 원래 파일 이름)을 연결하고, 적용은 그 사본으로 변환한다.
 - 에이전트가 끝난 뒤 메모가 새로 생기거나 바뀌었으면 서버가 '읽은 내용 확인' 카드(`memo_preview` 이벤트)를 보낸다.
   메모 경로는 탭으로 열지 않는다. 적용하면 서버가 `docmill memo-doc --kind ppt|xlsx`(FR-66 `memo_to_ppt`·`memo_to_xlsx`)를
