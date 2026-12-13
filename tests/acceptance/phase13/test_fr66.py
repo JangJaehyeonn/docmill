@@ -22,6 +22,7 @@ import sys
 import textwrap
 import zipfile
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -51,7 +52,9 @@ async def _call(home: Path, name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _tool(home: Path, name: str, **args: Any) -> dict[str, Any]:
-    return asyncio.run(asyncio.wait_for(_call(home, name, args), 90))
+    # Playwright sync `page` 픽스처가 이벤트 루프를 띄운 테스트에서도 돌도록 별도 스레드에서 실행한다.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, asyncio.wait_for(_call(home, name, args), 90)).result()
 
 
 def _memo(folder: Path, text: str, name: str = "메모.md") -> Path:
