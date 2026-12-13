@@ -23,6 +23,7 @@ from docmill.tools.guard import guarded_edit
 from docmill.tools.hwpx_report import make_hwpx_report
 from docmill.tools.image import insert_image
 from docmill.tools.mask import mask_text, unmask_text
+from docmill.tools.memo import memo_to_ppt, memo_to_xlsx
 from docmill.tools.official_style import check_official_style
 from docmill.tools.periods import compare_periods
 from docmill.tools.preflight import preflight
@@ -164,6 +165,12 @@ def _register_search_docs(server: MCPServer) -> None:
     server.tool()(search_docs)
 
 
+def _register_memo(server: MCPServer) -> None:
+    """`memo_to_ppt`·`memo_to_xlsx` 업무 도구(FR-66)를 등록한다."""
+    server.tool()(memo_to_ppt)
+    server.tool()(memo_to_xlsx)
+
+
 TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_ping,
     _register_report,
@@ -187,6 +194,7 @@ TOOL_REGISTRARS: tuple[ToolRegistrar, ...] = (
     _register_hwpx_report,
     _register_index,
     _register_search_docs,
+    _register_memo,
 )
 
 
