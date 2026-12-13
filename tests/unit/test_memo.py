@@ -166,3 +166,32 @@ def test_memo_to_xlsx_rejects_invented_number_in_table(tmp_path: Path) -> None:
     out = json.loads(memo_to_xlsx(str(memo), table=table, out_dir=str(tmp_path / "o")))
     assert out["unknown_numbers"] == [{"number": "777", "location": "B3"}]
     assert not list(tmp_path.rglob("*.xlsx"))
+
+
+def test_sign_must_match_memo() -> None:
+    known = memo_numbers("이익: 5\n- 항목 7\n2024-05")
+    assert known == {Decimal(5), Decimal(7), Decimal(2024)}
+    assert unknown_numbers(known, [("a", "이익 -5")]) == [{"number": "-5", "location": "a"}]
+    assert unknown_numbers(known, [("a", -5)]) == [{"number": "-5", "location": "a"}]
+    assert unknown_numbers(memo_numbers("손실 -5"), [("a", -5), ("b", "손실 -5")]) == []
+
+
+def test_long_decimal_in_memo_is_accepted(tmp_path: Path) -> None:
+    memo = _memo(tmp_path, "항목 | 값\n--- | ---\n비율 | 0.12345678901234567\n")
+    result = json.loads(memo_to_xlsx(str(memo), out_dir=str(tmp_path / "out")))
+    assert "error" not in result
+
+
+def test_pipe_table_without_leading_pipe() -> None:
+    kind, rows = find_table("부서 | 매출\n--- | ---\n영업 | 120\n")
+    assert kind == "pipe"
+    assert rows == [["부서", "매출"], ["영업", 120]]
+
+
+def test_publish_never_overwrites_and_leaves_no_partial(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    memo = _memo(tmp_path, PPT_MEMO)
+    first = json.loads(memo_to_ppt(str(memo), out_dir=str(out)))["path"]
+    second = json.loads(memo_to_ppt(str(memo), out_dir=str(out)))["path"]
+    assert first != second
+    assert sorted(p.name for p in out.iterdir()) == ["메모 (2).pptx", "메모.pptx"]

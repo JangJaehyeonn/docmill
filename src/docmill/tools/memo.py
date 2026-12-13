@@ -30,8 +30,9 @@ MAX_SLIDES = 100
 MAX_ROWS = 10000
 MAX_COLUMNS = 200
 
-# Numbers as written in text: `1,200`, `30`, `3.5` (a leading sign is not part of the value).
-_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
+# Numbers as written in text: `1,200`, `30`, `-3.5`. A `-` counts as a sign only when it is
+# glued to the digits and not preceded by a word character (`2024-05` and `- 5` have no sign).
+_NUMBER = re.compile(r"(?:(?<!\w)-)?(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)")
 _CELL_NUMBER = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
 _HEADING = re.compile(r"#{1,6}\s+(.*)")
 _BULLET = re.compile(r"(?:[-*+]|\d+[.)])\s+(.*)")
@@ -88,7 +89,7 @@ def _decimal(text: str) -> Decimal | None:
 def memo_numbers(text: str) -> set[Decimal]:
     """메모에 적힌 숫자 값 모음 (`1,200`과 `1200`은 같은 값)."""
     found = (_decimal(m.group(0)) for m in _NUMBER.finditer(text))
-    return {abs(v) for v in found if v is not None}
+    return {v for v in found if v is not None}
 
 
 def _cell_numbers(value: Cell) -> list[tuple[str, Decimal]]:
@@ -97,15 +98,18 @@ def _cell_numbers(value: Cell) -> list[tuple[str, Decimal]]:
         return [(shown, v) for shown, v in pairs if v is not None]
     shown = str(int(value)) if float(value).is_integer() else repr(value)
     number = _decimal(shown)
-    return [(shown, abs(number))] if number is not None else []
+    return [(shown, number)] if number is not None else []
 
 
 def unknown_numbers(known: set[Decimal], placed: list[tuple[str, Cell]]) -> list[dict[str, str]]:
     """결과에 들어갈 (위치, 값) 중 메모에 없는 숫자를 위치와 함께 돌려준다."""
+    as_float = {float(k) for k in known}
     missing: list[dict[str, str]] = []
     for location, value in placed:
         for shown, number in _cell_numbers(value):
-            if abs(number) not in known:
+            # A float cell is the rounded form of the memo's exact decimal: compare as floats.
+            found = value in as_float if isinstance(value, float) else number in known
+            if not found:
                 missing.append({"number": shown, "location": location})
     return missing
 
@@ -228,7 +232,7 @@ def _blocks(lines: list[str], keep: Callable[[str], bool]) -> list[list[str]]:
 
 
 def _pipe_table(lines: list[str]) -> list[list[Cell]] | None:
-    for block in _blocks(lines, lambda s: s.strip().startswith("|")):
+    for block in _blocks(lines, lambda s: "|" in s):
         rows = [_pipe_cells(s) for s in block if not _PIPE_RULE.fullmatch(s.strip())]
         if len(rows) >= 2:
             header: list[Cell] = list(rows[0])
@@ -366,27 +370,31 @@ def _build_workbook(rows: list[list[Cell]], target: Path, workdir: Path) -> None
         _engine_json(grid.save(target), "save_workbook")
 
 
-def _target(out_dir: str | None, stem: str, suffix: str) -> Path:
-    """새 결과 파일 경로. 같은 이름이 있으면 `이름 (2)`처럼 번호를 붙인다."""
+def _publish(built: Path, out_dir: str | None, stem: str, suffix: str) -> Path:
+    """산출물을 호출마다 고유한 임시 파일로 복사한 뒤, 기존 파일을 덮어쓰지 않고 게시한다.
+
+    `os.link`는 대상이 이미 있으면 실패하므로, 같은 이름이 있으면 `이름 (2)`처럼
+    다음 번호로 다시 시도한다. 성공하든 실패하든 임시 파일은 지운다.
+    """
     folder = Path(out_dir) if out_dir else get_output_dir()
     folder.mkdir(parents=True, exist_ok=True)
-    candidate = folder / f"{stem}{suffix}"
-    number = 2
-    while candidate.exists():
-        candidate = folder / f"{stem} ({number}){suffix}"
-        number += 1
-    return candidate
-
-
-def _publish(built: Path, final: Path) -> None:
-    """산출물을 임시 파일로 복사한 뒤 원자적으로 옮긴다. 실패하면 임시 파일을 지운다."""
-    partial = final.with_name(f".{final.name}.part")
+    fd, partial_name = tempfile.mkstemp(dir=folder, prefix=".memo-", suffix=".part")
+    os.close(fd)
+    partial = Path(partial_name)
     try:
         shutil.copyfile(built, partial)
-        os.replace(partial, final)
-    except BaseException:
+        number = 1
+        while True:
+            name = f"{stem}{suffix}" if number == 1 else f"{stem} ({number}){suffix}"
+            final = folder / name
+            try:
+                os.link(partial, final)
+            except FileExistsError:
+                number += 1
+                continue
+            return final
+    finally:
         partial.unlink(missing_ok=True)
-        raise
 
 
 def _make(build: Callable[[Path, Path], None], out_dir: str | None, stem: str, suffix: str) -> Path:
@@ -394,9 +402,7 @@ def _make(build: Callable[[Path, Path], None], out_dir: str | None, stem: str, s
         workdir = Path(tmp).resolve()
         built = workdir / f"memo{suffix}"
         build(built, workdir)
-        final = _target(out_dir, stem, suffix)
-        _publish(built, final)
-    return final
+        return _publish(built, out_dir, stem, suffix)
 
 
 def _ppt(memo: str, outline: list[dict[str, Any]] | None, out_dir: str | None) -> dict[str, Any]:
