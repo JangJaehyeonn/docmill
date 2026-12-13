@@ -227,7 +227,7 @@ async function handleApi(
   }
   if (pathname === "/api/memo/new" && req.method === "POST") return newMemo(opts, req, res);
   if (pathname === "/api/memo") return memoFile(opts, req, res, query);
-  if (pathname === "/api/drawing/new" && req.method === "POST") return newDrawing(opts, req, res);
+  if (pathname === "/api/drawing/new" && req.method === "POST") return newDrawing(opts, req, res, query);
   if (pathname === "/api/drawing") return drawingFile(opts, req, res, query);
   if (req.method === "POST" && pathname === "/api/drawing/apply") return decideMemo(opts, req, res, "apply");
   if (req.method === "POST" && pathname === "/api/drawing/cancel") return decideMemo(opts, req, res, "cancel");
@@ -380,16 +380,21 @@ async function memoFile(
   sendJson(res, 405, { error: "지원하지 않는 요청입니다." });
 }
 
-/** 새 그림을 만든다: 작업 폴더 안에 흰 바탕 `<이름>.png`. */
-async function newDrawing(opts: AppOptions, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+/** 새 그림을 만든다: 화면이 보낸 빈 캔버스 PNG(본문, image/png)로 작업 폴더 안에 `<이름>.png`. */
+async function newDrawing(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  query: URLSearchParams,
+): Promise<void> {
+  if (req.headers["content-type"] !== "image/png") {
     return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
   }
-  const body = await readJsonObject(req);
-  if (body === null) return sendJson(res, 400, { error: "요청 형식이 맞지 않습니다." });
+  const data = await readBytes(req, MAX_DRAWING_BYTES);
+  if (!data) return sendJson(res, 413, { error: "그림이 너무 큽니다." });
   let rel: string;
   try {
-    rel = await createDrawing(opts.workspace, typeof body.name === "string" ? body.name : "");
+    rel = await createDrawing(opts.workspace, query.get("name") ?? "", data);
   } catch (err) {
     if (err instanceof WorkspaceError) return sendJson(res, 400, { error: err.message });
     throw err;

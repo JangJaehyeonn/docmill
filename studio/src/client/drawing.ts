@@ -67,13 +67,34 @@ export function canvasPoint(
 
 export type NewDrawingResult = { path: string; name: string } | { error: string };
 
-/** 새 그림을 만든다. 연결 오류도 실패 이유로 돌려준다. */
-export async function requestNewDrawing(name: string, fetchFn: typeof fetch = fetch): Promise<NewDrawingResult> {
+/** 새 그림 캔버스 크기 (px). */
+export const DRAWING_WIDTH = 960;
+export const DRAWING_HEIGHT = 600;
+
+/** 흰 바탕 빈 캔버스를 PNG 로 만든다. 저장할 때와 같은 브라우저 인코더라 빈 그림끼리 픽셀이 같다. */
+export function blankDrawingPng(): Promise<Blob | null> {
+  const c = document.createElement("canvas");
+  c.width = DRAWING_WIDTH;
+  c.height = DRAWING_HEIGHT;
+  const ctx = c.getContext("2d");
+  if (!ctx) return Promise.resolve(null);
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(0, 0, c.width, c.height);
+  return new Promise((r) => c.toBlob(r, "image/png"));
+}
+
+/** 새 그림을 빈 캔버스 PNG 로 만든다. 연결 오류도 실패 이유로 돌려준다. */
+export async function requestNewDrawing(
+  name: string,
+  png: Blob | null,
+  fetchFn: typeof fetch = fetch,
+): Promise<NewDrawingResult> {
+  if (!png) return { error: "빈 그림을 만들지 못했어요." };
   try {
-    const res = await fetchFn("/api/drawing/new", {
+    const res = await fetchFn(`/api/drawing/new?name=${encodeURIComponent(name)}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name }),
+      headers: { "content-type": "image/png" },
+      body: png,
     });
     const body = (await res.json()) as { path?: unknown; name?: unknown; error?: unknown };
     if (res.ok && typeof body.path === "string" && typeof body.name === "string") {

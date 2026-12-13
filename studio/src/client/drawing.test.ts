@@ -59,9 +59,12 @@ describe("drawing ops", () => {
 describe("drawing requests", () => {
   it("새 그림 요청 결과와 실패 이유를 돌려준다", async () => {
     const ok = vi.fn().mockResolvedValue(new Response(JSON.stringify({ path: "a.png", name: "a.png" })));
-    expect(await requestNewDrawing("a", ok)).toEqual({ path: "a.png", name: "a.png" });
+    const png = new Blob(["png"], { type: "image/png" });
+    expect(await requestNewDrawing("새 그림", png, ok)).toEqual({ path: "a.png", name: "a.png" });
+    expect(ok.mock.calls[0]?.[0]).toBe(`/api/drawing/new?name=${encodeURIComponent("새 그림")}`);
     const bad = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "이미 있어요" }), { status: 400 }));
-    expect(await requestNewDrawing("a", bad)).toEqual({ error: "이미 있어요" });
+    expect(await requestNewDrawing("a", png, bad)).toEqual({ error: "이미 있어요" });
+    expect(await requestNewDrawing("a", null, ok)).toEqual({ error: "빈 그림을 만들지 못했어요." });
   });
 
   it("확인 카드 적용은 만든 문서 경로를, 실패는 이유를 돌려준다", async () => {

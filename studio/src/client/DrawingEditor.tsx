@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   canvasPoint,
   extendStroke,
@@ -76,16 +76,10 @@ export function DrawingEditor({ path, register }: Props) {
       .then((img) => {
         if (stopped) return;
         base.current = img;
-        const c = canvas.current;
-        if (c) {
-          // 캔버스 크기는 불러온 그림 크기를 따른다 (크기를 바꾸면 캔버스가 비므로 바로 다시 그린다).
-          c.width = img.width;
-          c.height = img.height;
-        }
         ops.current = [];
+        // 캔버스 크기는 불러온 그림 크기를 따른다. 캔버스는 불러온 뒤에 보이고, 보이자마자 그림을 그린다.
         setDims({ width: img.width, height: img.height });
         setLoaded(true);
-        redraw();
       })
       .catch(() => {
         if (!stopped) setMessage("그림을 불러오지 못했어요.");
@@ -94,6 +88,11 @@ export function DrawingEditor({ path, register }: Props) {
       stopped = true;
     };
   }, [path, redraw]);
+
+  // 캔버스가 화면에 붙거나 크기가 바뀌면(내용이 지워진다) 그리기 전에 다시 그린다.
+  useLayoutEffect(() => {
+    if (loaded) redraw();
+  }, [loaded, dims, redraw]);
 
   const flush = useCallback(async (): Promise<boolean> => {
     const c = canvas.current;
@@ -140,6 +139,8 @@ export function DrawingEditor({ path, register }: Props) {
         </button>
         {message && <span className="hint">{message}</span>}
       </div>
+      {!loaded && !message && <p className="hint">그림을 불러오는 중…</p>}
+      {loaded && (
       <canvas
         ref={canvas}
         className="drawing-canvas"
@@ -164,6 +165,7 @@ export function DrawingEditor({ path, register }: Props) {
           drawingNow.current = false;
         }}
       />
+      )}
     </div>
   );
 }

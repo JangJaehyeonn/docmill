@@ -2,12 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
-import { deflateSync } from "node:zlib";
-import { checkNewName, createNewFile, DRAWING_EXTENSIONS, resolveInWorkspace } from "./workspace.js";
-
-/** 새 그림 캔버스 크기 (px). */
-export const DRAWING_WIDTH = 960;
-export const DRAWING_HEIGHT = 600;
+import { checkNewName, createNewFile, DRAWING_EXTENSIONS, resolveInWorkspace, WorkspaceError } from "./workspace.js";
 
 /** 그림 저장 요청 본문의 최대 크기 (32MB). */
 export const MAX_DRAWING_BYTES = 32 * 1024 * 1024;
@@ -30,54 +25,15 @@ export function isPng(data: Buffer): boolean {
   return data.length > PNG_SIGNATURE.length && data.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE);
 }
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(data: Buffer): number {
-  let c = 0xffffffff;
-  for (const byte of data) c = (CRC_TABLE[(c ^ byte) & 0xff] as number) ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function chunk(tag: string, data: Buffer): Buffer {
-  const body = Buffer.concat([Buffer.from(tag, "ascii"), data]);
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(body));
-  return Buffer.concat([len, body, crc]);
-}
-
-/** 흰 바탕 빈 PNG (RGB 8비트)를 만든다. 같은 크기면 같은 바이트다. */
-export function blankPng(width = DRAWING_WIDTH, height = DRAWING_HEIGHT): Buffer {
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8; // bit depth
-  ihdr[9] = 2; // color type: RGB
-  const row = Buffer.alloc(1 + width * 3, 0xff);
-  row[0] = 0; // filter: none
-  const raw = Buffer.concat(Array.from({ length: height }, () => row));
-  return Buffer.concat([
-    PNG_SIGNATURE,
-    chunk("IHDR", ihdr),
-    chunk("IDAT", deflateSync(raw)),
-    chunk("IEND", Buffer.alloc(0)),
-  ]);
-}
-
-/** 새 그림 이름으로 작업 폴더 안에 흰 바탕 `<이름>.png`를 만들고 상대 경로를 돌려준다. */
-export async function createDrawing(workspace: string, rawName: string): Promise<string> {
+/**
+ * 새 그림 이름으로 작업 폴더 안에 `<이름>.png`를 만들고 상대 경로를 돌려준다. 내용은 화면이 그린 빈 캔버스 PNG 다
+ * (이후 저장과 같은 인코더로 만들어야 빈 그림끼리 픽셀이 같다).
+ */
+export async function createDrawing(workspace: string, rawName: string, png: Buffer): Promise<string> {
   const name = checkNewName(rawName, "그림");
+  if (!isPng(png)) throw new WorkspaceError("PNG 그림이 아닙니다.");
   const file = /\.png$/i.test(name) ? name : `${name}.png`;
-  return createNewFile(workspace, file, blankPng(), "그림");
+  return createNewFile(workspace, file, png, "그림");
 }
 
 /** 그림을 옮긴 글을 남길 메모 경로: 같은 폴더의 `<그림 이름>.memo.md` (/ 구분 상대 경로). */

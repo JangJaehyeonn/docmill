@@ -8,7 +8,7 @@ import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOffi
 import { HwpEditor } from "./HwpEditor";
 import { MemoEditor } from "./MemoEditor";
 import { DrawingEditor } from "./DrawingEditor";
-import { isDrawingPath, requestNewDrawing } from "./drawing";
+import { blankDrawingPng, isDrawingPath, requestNewDrawing } from "./drawing";
 import { isMemoPath, markAgentReload, requestNewMemo } from "./memo";
 import {
   beginSave,
@@ -216,7 +216,10 @@ export function App() {
   );
 
   const createNewFile = async (): Promise<void> => {
-    const result = naming === "drawing" ? await requestNewDrawing(memoName) : await requestNewMemo(memoName);
+    const result =
+      naming === "drawing"
+        ? await requestNewDrawing(memoName, await blankDrawingPng())
+        : await requestNewMemo(memoName);
     if ("error" in result) {
       // 입력한 이름은 그대로 두어 다시 시도할 수 있게 한다.
       setMemoError(result.error);

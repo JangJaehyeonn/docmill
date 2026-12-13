@@ -2,12 +2,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { inflateSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "./app";
 import { defaultAgentCommand } from "./chat";
 import {
-  blankPng,
   createDrawing,
   drawingPromptLines,
   drawingTarget,
@@ -21,6 +19,11 @@ import {
 } from "./drawing";
 import { listFiles, resolveInWorkspace } from "./workspace";
 
+/** PNG 시그니처로 시작하는 작은 시험용 바이트 (내용은 n 으로 구분한다). */
+function fakePng(n: number): Buffer {
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([n])]);
+}
+
 function workspace(): string {
   const root = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "studio-draw-"))), "ws");
   mkdirSync(root);
@@ -28,16 +31,8 @@ function workspace(): string {
 }
 
 describe("drawing helpers", () => {
-  it("만든 빈 그림은 흰색 PNG 이고 같은 크기면 같은 바이트다", () => {
-    const png = blankPng(4, 2);
-    expect(isPng(png)).toBe(true);
-    expect(png.equals(blankPng(4, 2))).toBe(true);
-    expect(png.readUInt32BE(16)).toBe(4);
-    expect(png.readUInt32BE(20)).toBe(2);
-    const idatAt = png.indexOf("IDAT");
-    const len = png.readUInt32BE(idatAt - 4);
-    const raw = inflateSync(png.subarray(idatAt + 4, idatAt + 4 + len));
-    expect([...raw]).toEqual([0, ...Array(12).fill(255), 0, ...Array(12).fill(255)]);
+  it("PNG 시그니처로 그림 파일인지 본다", () => {
+    expect(isPng(fakePng(1))).toBe(true);
     expect(isPng(Buffer.from("not png"))).toBe(false);
   });
 
@@ -79,12 +74,13 @@ describe("drawing helpers", () => {
 describe("drawing files", () => {
   it("새 그림은 작업 폴더 안 png 로 만들어지고 목록에 보인다", async () => {
     const root = workspace();
-    expect(await createDrawing(root, "선그림")).toBe("선그림.png");
-    expect(isPng(readFileSync(path.join(root, "선그림.png")))).toBe(true);
+    expect(await createDrawing(root, "선그림", fakePng(1))).toBe("선그림.png");
+    expect(readFileSync(path.join(root, "선그림.png")).equals(fakePng(1))).toBe(true);
     expect(await listFiles(root)).toContain("선그림.png");
     expect(await resolveInWorkspace(root, "선그림.png")).toBe("선그림.png");
-    await expect(createDrawing(root, "선그림")).rejects.toThrow("이미");
-    await expect(createDrawing(root, "../밖")).rejects.toThrow("작업 폴더");
+    await expect(createDrawing(root, "선그림", fakePng(2))).rejects.toThrow("이미");
+    await expect(createDrawing(root, "../밖", fakePng(1))).rejects.toThrow("작업 폴더");
+    await expect(createDrawing(root, "글자", Buffer.from("x"))).rejects.toThrow("PNG");
   });
 
   it("메모가 새로 생기거나 바뀐 경우에만 확인 카드를 만든다", async () => {
@@ -121,28 +117,32 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
     const root = workspace();
     const port = await start(root);
     const base = `http://127.0.0.1:${port}`;
-    const made = await fetch(`${base}/api/drawing/new`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "그림" }),
-    });
+    const create = (type: string, body: Buffer): Promise<Response> =>
+      fetch(`${base}/api/drawing/new?name=${encodeURIComponent("그림")}`, {
+        method: "POST",
+        headers: { "content-type": type },
+        body: new Uint8Array(body),
+      });
+    expect((await create("application/json", fakePng(1))).status).toBe(415);
+    expect((await create("image/png", Buffer.from("nope"))).status).toBe(400);
+    const made = await create("image/png", fakePng(1));
     expect(await made.json()).toEqual({ path: "그림.png", name: "그림.png" });
     const url = `${base}/api/drawing?path=${encodeURIComponent("그림.png")}`;
     const got = Buffer.from(await (await fetch(url)).arrayBuffer());
-    expect(got.equals(blankPng())).toBe(true);
+    expect(got.equals(fakePng(1))).toBe(true);
     const put = (type: string, body: Buffer): Promise<Response> =>
-      fetch(url, { method: "PUT", headers: { "content-type": type }, body });
-    expect((await put("text/plain", blankPng(2, 2))).status).toBe(415);
+      fetch(url, { method: "PUT", headers: { "content-type": type }, body: new Uint8Array(body) });
+    expect((await put("text/plain", fakePng(2))).status).toBe(415);
     expect((await put("image/png", Buffer.from("nope"))).status).toBe(400);
-    expect((await put("image/png", blankPng(2, 2))).status).toBe(200);
-    expect(readFileSync(path.join(root, "그림.png")).equals(blankPng(2, 2))).toBe(true);
+    expect((await put("image/png", fakePng(2))).status).toBe(200);
+    expect(readFileSync(path.join(root, "그림.png")).equals(fakePng(2))).toBe(true);
     writeFileSync(path.join(root, "a.md"), "x");
     expect((await fetch(`${base}/api/drawing?path=a.md`)).status).toBe(400);
   });
 
   it("그림 탭 채팅: 에이전트가 쓴 메모를 확인 카드로 보내고, 적용하면 memo-doc 으로 문서를 만든다", async () => {
     const root = workspace();
-    writeFileSync(path.join(root, "스케치.png"), blankPng(2, 2));
+    writeFileSync(path.join(root, "스케치.png"), fakePng(1));
     const bin = mkdtempSync(path.join(tmpdir(), "fake-docmill-"));
     const log = path.join(bin, "calls.txt");
     writeFileSync(
