@@ -10,6 +10,7 @@ import {
   PEN_WIDTHS,
   renderPlan,
   requestNewDrawing,
+  saveDrawingBeforeChat,
   startStroke,
   targetLabel,
   undo,
@@ -84,5 +85,22 @@ describe("drawing requests", () => {
     ]);
     const applied = setMemoStatus(items, "m1", "applied") as Extract<ChatItem, { kind: "memo" }>[];
     expect(applied[0]?.status).toBe("applied");
+  });
+});
+
+describe("saveDrawingBeforeChat", () => {
+  it("그림 탭이면 채팅 전에 저장을 기다리고, 실패하면 보내지 않는다", async () => {
+    const saved = vi.fn(() => Promise.resolve("saved" as const));
+    expect(await saveDrawingBeforeChat("a.png", saved)).toBe(true);
+    expect(saved).toHaveBeenCalledWith("a.png");
+    expect(await saveDrawingBeforeChat("a.png", () => Promise.resolve("failed" as const))).toBe(false);
+    expect(await saveDrawingBeforeChat("a.png", () => Promise.reject(new Error("x")))).toBe(false);
+  });
+
+  it("그림 탭이 아니면 저장하지 않고 보낸다", async () => {
+    const save = vi.fn(() => Promise.resolve("failed" as const));
+    expect(await saveDrawingBeforeChat("a.docx", save)).toBe(true);
+    expect(await saveDrawingBeforeChat(null, save)).toBe(true);
+    expect(save).not.toHaveBeenCalled();
   });
 });

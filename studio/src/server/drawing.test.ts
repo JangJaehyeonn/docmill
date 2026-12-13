@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -16,6 +16,7 @@ import {
   memoStamp,
   parseMemoDoc,
   pickDrawingMemo,
+  safeOutputDir,
   type PendingMemo,
 } from "./drawing";
 import { listFiles, resolveInWorkspace } from "./workspace";
@@ -49,6 +50,14 @@ describe("drawing helpers", () => {
     expect(drawingTarget("엑셀로 옮겨 줘")).toBe("xlsx");
     expect(drawingTarget("표로 정리해 줘")).toBe("xlsx");
     expect(drawingTarget("정리해 줘")).toBe("ppt");
+  });
+
+  it("PPT·엑셀을 직접 말했으면 표 이야기보다 먼저 따른다", () => {
+    expect(drawingTarget("PPT로 만들어 줘. 내용은 표로 정리해 줘")).toBe("ppt");
+    expect(drawingTarget("파워포인트 슬라이드로, 표로 정리")).toBe("ppt");
+    expect(drawingTarget("표로 정리해서 엑셀로 줘")).toBe("xlsx");
+    expect(drawingTarget("엑셀로 만들고 나중에 PPT도")).toBe("xlsx");
+    expect(drawingTarget("시트에 정리해 줘")).toBe("xlsx");
   });
 
   it("에이전트 안내에 그림·메모 절대 경로와 결과 종류가 들어간다", () => {
@@ -111,6 +120,18 @@ describe("drawing files", () => {
     expect(readFileSync(pending?.snapshot ?? "", "utf-8")).toBe("# 제목\n");
     if (pending) await dropMemoSnapshot(pending);
     expect(existsSync(pending?.snapshot ?? "")).toBe(false);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("output folder check", () => {
+  it("작업 폴더 안 출력 폴더만 쓰고, 밖을 가리키는 링크는 거부한다", async () => {
+    const root = workspace();
+    expect(await safeOutputDir(root, "결과")).toBe(path.join(root, "결과"));
+    const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "studio-out-")));
+    symlinkSync(outside, path.join(root, "밖"));
+    expect(await safeOutputDir(root, "밖")).toBeNull();
+    writeFileSync(path.join(root, "파일"), "x");
+    expect(await safeOutputDir(root, "파일")).toBeNull();
   });
 });
 
@@ -227,6 +248,21 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
       expect(call).not.toContain(`memo-doc ${memo} `);
       // 한 번 결정한 카드는 다시 쓸 수 없다
       expect((await decide("cancel", card?.id)).status).toBe(404);
+      // 카드를 취소하면 memo-doc 을 부르지 않는다
+      const again = await fetch(`${base}/api/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: "엑셀로 옮겨 줘", tabs: ["스케치.png"], active: "스케치.png" }),
+      });
+      const card2 = (await again.text())
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>)
+        .find((e) => e.type === "memo_preview");
+      expect(card2).toBeTruthy();
+      const calls = readFileSync(log, "utf-8").split("memo-doc").length;
+      expect((await decide("cancel", card2?.id)).status).toBe(200);
+      expect(readFileSync(log, "utf-8").split("memo-doc").length).toBe(calls);
     } finally {
       process.env.PATH = oldPath;
     }

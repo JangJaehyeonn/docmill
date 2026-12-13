@@ -20,7 +20,7 @@ import {
   TRANSLATE_SAVE_FAILED,
   type VersionComparison,
 } from "./chat";
-import { decideDrawingMemo, targetLabel } from "./drawing";
+import { decideDrawingMemo, DRAWING_SAVE_FAILED, saveDrawingBeforeChat, targetLabel } from "./drawing";
 import type { SentenceRef } from "./sentences";
 
 /** 버전 비교 결과(종류·위치·이전 값·새 값)를 표로 보여준다. */
@@ -157,7 +157,15 @@ export function ChatPanel(props: {
     const message = (override ?? text).trim();
     if (!message || running.current) return;
     if (override === undefined) setText("");
-    await runExclusive(running, () => runChat(message));
+    await runExclusive(running, async () => {
+      // 그림 탭이면 화면의 획을 먼저 저장한다. 저장하지 못하면 보내지 않는다 (FR-67).
+      if (!(await saveDrawingBeforeChat(props.active, props.onSave))) {
+        setError(DRAWING_SAVE_FAILED);
+        if (override === undefined) setText(message);
+        return;
+      }
+      await runChat(message);
+    });
   };
 
   // 저장하지 않은 편집도 번역되도록 먼저 저장하고, 저장에 실패하면 요청을 보내지 않는다.

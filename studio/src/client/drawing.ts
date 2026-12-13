@@ -1,5 +1,7 @@
 /** 그림판(FR-67) 화면 로직: 획 목록·되돌리기·전체 지우기와 서버 요청. 캔버스에 그리는 일은 DrawingEditor 가 한다. */
 
+import type { SaveResult } from "./chat";
+
 /** 그림 파일(.png)인지 확인한다. */
 export function isDrawingPath(path: string): boolean {
   return /\.png$/i.test(path);
@@ -146,4 +148,23 @@ export async function decideDrawingMemo(
 /** 확인 카드에 보일 결과 종류 이름. */
 export function targetLabel(target: "ppt" | "xlsx"): string {
   return target === "xlsx" ? "엑셀" : "PPT";
+}
+
+/** 그림을 저장하지 못해 채팅을 보내지 않았을 때 보여 줄 문구. */
+export const DRAWING_SAVE_FAILED = "그림을 저장하지 못해 채팅을 보내지 않았어요. 다시 시도해 주세요.";
+
+/**
+ * 채팅을 보내기 전에 활성 그림을 저장한다. 에이전트는 디스크의 png 를 읽으므로 화면의 획이 저장돼야 한다.
+ * 그림 탭이 아니면 바로 true, 저장에 실패하면 false (채팅을 보내지 않는다).
+ */
+export async function saveDrawingBeforeChat(
+  active: string | null,
+  save: (path: string) => Promise<SaveResult>,
+): Promise<boolean> {
+  if (!active || !isDrawingPath(active)) return true;
+  try {
+    return (await save(active)) !== "failed";
+  } catch {
+    return false;
+  }
 }

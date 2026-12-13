@@ -45,9 +45,16 @@ export function memoPathFor(drawingRel: string): string {
   return dir === "." ? file : `${dir}/${file}`;
 }
 
-/** 사용자 메시지에서 만들 결과 종류를 고른다: 엑셀·표 이야기면 xlsx, 아니면 PPT. */
+/**
+ * 사용자 메시지에서 만들 결과 종류를 고른다. PPT·엑셀을 직접 말했으면 그것을 따르고(둘 다면 먼저 나온 쪽),
+ * 말하지 않았을 때만 표 이야기(`표로` 등)로 xlsx 를 고른다. 아무 말도 없으면 PPT.
+ */
 export function drawingTarget(message: string): DrawingTarget {
-  return /엑셀|xlsx|excel|스프레드|시트|표로/i.test(message) ? "xlsx" : "ppt";
+  const ppt = message.search(/ppt|pptx|파워\s*포인트|powerpoint|슬라이드|발표\s*자료/i);
+  const xlsx = message.search(/엑셀|xlsx|excel|스프레드\s*시트/i);
+  if (ppt >= 0 && (xlsx < 0 || ppt < xlsx)) return "ppt";
+  if (xlsx >= 0) return "xlsx";
+  return /시트|표로/.test(message) ? "xlsx" : "ppt";
 }
 
 /** 그림 탭이 활성일 때 에이전트 입력에 붙일 안내 줄. 그림은 에이전트가 읽고 파일은 docmill 도구가 만든다. */
@@ -123,6 +130,24 @@ export async function pickDrawingMemo(
   const id = randomUUID();
   store.set(id, { memo: rel, target, snapshot });
   return { id, memo: rel, target, text: text.slice(0, MEMO_PREVIEW_CHARS) };
+}
+
+/**
+ * 메모로 만든 문서를 둘 출력 폴더(`<작업 폴더>/<sub>`)를 준비하고, 실제 경로가 작업 폴더 안일 때만 돌려준다.
+ * 출력 폴더가 작업 폴더 밖을 가리키는 심볼릭 링크면 null (문서를 밖에 만들지 않는다). `root` 는 realpath 여야 한다.
+ */
+export async function safeOutputDir(root: string, sub: string): Promise<string | null> {
+  const dir = path.join(root, sub);
+  try {
+    await fs.mkdir(dir, { recursive: true });
+    const real = await fs.realpath(dir);
+    if (!(await fs.stat(real)).isDirectory()) return null;
+    const rel = path.relative(root, real);
+    if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+    return real;
+  } catch {
+    return null;
+  }
 }
 
 /** `docmill memo-doc` 결과: 만든 파일 경로 또는 실패 이유. */

@@ -53,6 +53,7 @@ import {
   memoStamp,
   pickDrawingMemo,
   runMemoDoc,
+  safeOutputDir,
   type PendingMemo,
 } from "./drawing.js";
 
@@ -464,7 +465,13 @@ async function decideMemo(
   }
   const root = await fs.realpath(opts.workspace);
   // 지금 메모 파일이 아니라 카드에 보여 준 내용의 사본으로 만든다 (뒤이은 채팅이 메모를 바꿔도 카드와 같다).
-  const made = await runMemoDoc(pending.snapshot, pending.target, path.join(root, OUTPUT_SUBDIR), root);
+  // 출력 폴더의 실제 경로가 작업 폴더 안인지 문서를 만들기 전에 확인한다 (밖을 가리키는 링크면 만들지 않는다).
+  const outDir = await safeOutputDir(root, OUTPUT_SUBDIR);
+  if (!outDir) {
+    pendingMemos.set(id, pending);
+    return sendJson(res, 403, { error: `'${OUTPUT_SUBDIR}' 폴더가 작업 폴더 밖을 가리켜 문서를 만들지 않았어요.` });
+  }
+  const made = await runMemoDoc(pending.snapshot, pending.target, outDir, root);
   if ("error" in made) {
     pendingMemos.set(id, pending); // nothing was written: allow retry
     return sendJson(res, 502, { error: made.error });
