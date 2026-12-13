@@ -16,6 +16,7 @@ import {
 import {
   buildPrompt,
   defaultAgentCommand,
+  OUTPUT_SUBDIR,
   runAgent,
   type ChatEvent,
   type ChatRequest,
@@ -40,6 +41,19 @@ import { fetchSuggestions } from "./suggest.js";
 import { readSettings, settingsLines, writeSettings } from "./settings.js";
 import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError } from "./workspace.js";
 import { sentenceRefs } from "./sentences.js";
+import {
+  createDrawing,
+  drawingPromptLines,
+  drawingTarget,
+  isDrawingFile,
+  isPng,
+  MAX_DRAWING_BYTES,
+  memoPathFor,
+  memoStamp,
+  pickDrawingMemo,
+  runMemoDoc,
+  type PendingMemo,
+} from "./drawing.js";
 
 export interface AppOptions {
   workspace: string;
@@ -132,6 +146,9 @@ function notifySaveWaiter(token: unknown, ok: boolean): void {
 /** 적용·취소를 기다리는 미리보기 (ID → 원본·사본). */
 const pendingPreviews = new Map<string, PendingPreview>();
 
+/** '읽은 내용 확인' 카드를 기다리는 그림 메모 (ID → 메모·결과 종류, FR-67). */
+const pendingMemos = new Map<string, PendingMemo>();
+
 const NO_SERVER_ERROR = "문서 서버에 연결되지 않아 PDF로 내보낼 수 없어요.";
 
 const MIME: Record<string, string> = {
@@ -210,6 +227,10 @@ async function handleApi(
   }
   if (pathname === "/api/memo/new" && req.method === "POST") return newMemo(opts, req, res);
   if (pathname === "/api/memo") return memoFile(opts, req, res, query);
+  if (pathname === "/api/drawing/new" && req.method === "POST") return newDrawing(opts, req, res);
+  if (pathname === "/api/drawing") return drawingFile(opts, req, res, query);
+  if (req.method === "POST" && pathname === "/api/drawing/apply") return decideMemo(opts, req, res, "apply");
+  if (req.method === "POST" && pathname === "/api/drawing/cancel") return decideMemo(opts, req, res, "cancel");
   if (req.method === "GET" && pathname === "/api/settings") {
     return sendJson(res, 200, await readSettings(await fs.realpath(opts.workspace)));
   }
@@ -357,6 +378,100 @@ async function memoFile(
     return sendJson(res, 200, { ok: true });
   }
   sendJson(res, 405, { error: "지원하지 않는 요청입니다." });
+}
+
+/** 새 그림을 만든다: 작업 폴더 안에 흰 바탕 `<이름>.png`. */
+async function newDrawing(opts: AppOptions, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+  }
+  const body = await readJsonObject(req);
+  if (body === null) return sendJson(res, 400, { error: "요청 형식이 맞지 않습니다." });
+  let rel: string;
+  try {
+    rel = await createDrawing(opts.workspace, typeof body.name === "string" ? body.name : "");
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 400, { error: err.message });
+    throw err;
+  }
+  try {
+    await addRecent(opts.recentFile, await fs.realpath(opts.workspace), rel);
+  } catch (err) {
+    console.error("최근 파일 기록 실패:", err);
+  }
+  sendJson(res, 200, { path: rel, name: path.posix.basename(rel) });
+}
+
+/** 그림 읽기(GET)와 저장(PUT, image/png). 저장은 이미 있는 그림 파일만 통째로 바꾼다. */
+async function drawingFile(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  query: URLSearchParams,
+): Promise<void> {
+  if (req.method !== "GET" && req.method !== "PUT") {
+    return sendJson(res, 405, { error: "지원하지 않는 요청입니다." });
+  }
+  const file = await resolveQuery(opts, res, query);
+  if (!file) return;
+  if (!isDrawingFile(file.rel)) return sendJson(res, 400, { error: "그림 파일(png)이 아닙니다." });
+  if (req.method === "GET") {
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+    res.end(await fs.readFile(file.abs));
+    return;
+  }
+  // 다른 웹페이지가 몰래 보내는 저장 요청을 막기 위해 단순 요청 형식이 아닌 것만 받는다.
+  if (req.headers["content-type"] !== "image/png") {
+    return sendJson(res, 415, { error: "저장 형식이 맞지 않습니다." });
+  }
+  const data = await readBytes(req, MAX_DRAWING_BYTES);
+  if (!data) return sendJson(res, 413, { error: "그림이 너무 큽니다." });
+  if (!isPng(data)) return sendJson(res, 400, { error: "PNG 그림이 아닙니다." });
+  // 휴지통 이동과 같은 잠금 안에서 확인하고 교체해, 지운 그림을 되살리지 않는다.
+  const saved = await withFileLock(file.rel, () => writeExistingMemo(file.abs, data));
+  if (!saved) return sendJson(res, 404, { error: "그림 파일이 없어 저장하지 못했습니다." });
+  sendJson(res, 200, { ok: true, bytes: data.length });
+}
+
+/**
+ * '읽은 내용 확인' 카드의 적용·취소 (FR-67). 적용하면 그 메모로 docmill 도구(memo_to_ppt·memo_to_xlsx)를
+ * 불러 작업 폴더의 `결과/`에 문서를 만들고 상대 경로를 돌려준다. 취소하면 아무 파일도 만들지 않는다.
+ */
+async function decideMemo(
+  opts: AppOptions,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  action: "apply" | "cancel",
+): Promise<void> {
+  if (!String(req.headers["content-type"] ?? "").startsWith("application/json")) {
+    return sendJson(res, 415, { error: "요청 형식이 맞지 않습니다." });
+  }
+  const body = (await readBody(req)) as { id?: unknown };
+  const id = typeof body.id === "string" ? body.id : "";
+  const pending = pendingMemos.get(id);
+  if (!pending) return sendJson(res, 404, { error: "확인을 기다리는 메모가 아닙니다." });
+  // 처리 전에 ID 를 가져가 같은 카드의 겹친 결정을 막는다.
+  pendingMemos.delete(id);
+  if (action === "cancel") return sendJson(res, 200, { ok: true });
+  const root = await fs.realpath(opts.workspace);
+  let memoAbs: string;
+  try {
+    memoAbs = await resolveMemo(root, pending.memo);
+  } catch (err) {
+    if (err instanceof WorkspaceError) return sendJson(res, 404, { error: err.message });
+    throw err;
+  }
+  const made = await runMemoDoc(memoAbs, pending.target, path.join(root, OUTPUT_SUBDIR), root);
+  if ("error" in made) {
+    pendingMemos.set(id, pending); // nothing was written: allow retry
+    return sendJson(res, 502, { error: made.error });
+  }
+  try {
+    const rel = await resolveInWorkspace(root, made.path);
+    sendJson(res, 200, { ok: true, path: rel });
+  } catch {
+    sendJson(res, 502, { error: "만든 문서가 작업 폴더 밖에 있어 열 수 없어요." });
+  }
 }
 
 /** 미리보기 적용·취소. 서버가 만든 미리보기 ID 만 받는다. */
@@ -581,9 +696,17 @@ async function chat(
   } catch {
     active = null;
   }
+  // 그림 탭이 활성이면 에이전트가 그림을 읽어 `<그림 이름>.memo.md` 에 옮겨 적게 한다 (FR-67).
+  const drawing = active && isDrawingFile(active) ? active : null;
+  const memoRel = drawing ? memoPathFor(drawing) : null;
+  const memoAbs = memoRel ? path.join(root, ...memoRel.split("/")) : null;
+  const target = drawingTarget(body.message);
+  const memoBefore = memoAbs ? await memoStamp(memoAbs) : null;
+  // 그림은 글자 문서가 아니므로 가린 문서 내용에 넣지 않는다.
+  const docTabs = tabs.filter((t) => !isDrawingFile(t));
   // 개인정보를 가린 문서 내용만 에이전트에 넘긴다. 가리지 못하면 원문을 보내지 않고 멈춘다.
   const masked = await maskInput({
-    paths: tabs.map((t) => path.join(root, ...t.split("/"))),
+    paths: docTabs.map((t) => path.join(root, ...t.split("/"))),
     message: body.message,
     names: registeredNames(process.env),
     table: maskTable,
@@ -595,8 +718,9 @@ async function chat(
     message: masked.message,
     tabs,
     active,
-    documents: masked.documents.map((d, i) => ({ path: tabs[i] ?? d.path, text: d.text })),
+    documents: masked.documents.map((d, i) => ({ path: docTabs[i] ?? d.path, text: d.text })),
     settingsLines: settingsLines(await readSettings(root)),
+    extraLines: drawing && memoAbs ? drawingPromptLines(path.join(root, ...drawing.split("/")), memoAbs, target) : [],
   });
   res.writeHead(200, {
     "content-type": "application/x-ndjson; charset=utf-8",
@@ -634,7 +758,9 @@ async function chat(
       const rel: string[] = [];
       for (const p of e.paths) {
         try {
-          rel.push(await resolveInWorkspace(root, p));
+          const r = await resolveInWorkspace(root, p);
+          // 그림 메모는 탭으로 열지 않고 끝난 뒤 '읽은 내용 확인' 카드로 보여 준다.
+          if (r !== memoRel) rel.push(r);
         } catch {
           // 작업 폴더 밖·문서가 아닌 경로는 무시한다.
         }
@@ -643,6 +769,7 @@ async function chat(
       for (const r of rel) {
         sessionKeys.delete(r);
         // 에이전트가 문서에 쓴 자리표는 원래 값으로 되돌린다. 되돌리지 못하면 완료로 알리지 않는다.
+        if (isDrawingFile(r)) continue; // 그림에는 글자 자리표가 없다
         if (!(await unmaskFile(path.join(root, ...r.split("/")), table))) failed.push(r);
       }
       e = { ...e, paths: rel.filter((r) => !failed.includes(r)) };
@@ -669,7 +796,7 @@ async function chat(
   };
   const held: ChatEvent[] = [];
   await runAgent({
-    command: opts.agentCmd || defaultAgentCommand(),
+    command: opts.agentCmd || defaultAgentCommand(memoAbs ? [memoAbs] : []),
     cwd: root,
     prompt,
     signal: abort.signal,
@@ -685,7 +812,31 @@ async function chat(
   });
   await queue;
   for (const e of held) await send(e);
+  if (memoRel && memoAbs) await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
   res.end();
+}
+
+/** 에이전트가 그림 메모를 새로 쓰거나 바꿨으면 자리표를 되돌린 뒤 '읽은 내용 확인' 카드를 보낸다. */
+async function sendDrawingMemo(
+  res: http.ServerResponse,
+  root: string,
+  memoRel: string,
+  memoAbs: string,
+  before: string | null,
+  target: "ppt" | "xlsx",
+  table: MaskTable,
+): Promise<void> {
+  if ((await memoStamp(memoAbs)) === before) return;
+  if (!(await unmaskFile(memoAbs, table))) {
+    if (!res.writableEnded) {
+      res.write(JSON.stringify({ type: "error", message: `개인정보 자리표를 되돌리지 못한 메모가 있어요: ${memoRel}` }) + "\n");
+    }
+    return;
+  }
+  const picked = await pickDrawingMemo(pendingMemos, root, memoRel, before, target);
+  if (!picked || res.writableEnded) return;
+  const event: ChatEvent = { type: "memo_preview", ...picked };
+  res.write(JSON.stringify(event) + "\n");
 }
 
 async function resolveQuery(
@@ -733,12 +884,12 @@ async function editorConfig(
   sendJson(res, 200, { server, config: buildEditorConfig(file.rel, key, origin, sig) });
 }
 
-async function readBytes(req: http.IncomingMessage): Promise<Buffer | null> {
+async function readBytes(req: http.IncomingMessage, limit = MAX_HWP_BYTES): Promise<Buffer | null> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_HWP_BYTES) return null;
+    if (size > limit) return null;
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks);

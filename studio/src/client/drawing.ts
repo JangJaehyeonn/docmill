@@ -1,0 +1,128 @@
+/** 그림판(FR-67) 화면 로직: 획 목록·되돌리기·전체 지우기와 서버 요청. 캔버스에 그리는 일은 DrawingEditor 가 한다. */
+
+/** 그림 파일(.png)인지 확인한다. */
+export function isDrawingPath(path: string): boolean {
+  return /\.png$/i.test(path);
+}
+
+/** 펜 굵기 2단계 (px). */
+export const PEN_WIDTHS = { thin: 3, thick: 9 } as const;
+export type PenSize = keyof typeof PEN_WIDTHS;
+
+/** 지우개 굵기 (px). */
+export const ERASER_WIDTH = 28;
+
+export const INK = "#111111";
+export const PAPER = "#ffffff";
+
+export type Point = [number, number];
+
+/** 그림 위에 한 동작: 펜·지우개 획 하나 또는 전체 지우기. */
+export type DrawOp = { kind: "stroke"; color: string; width: number; points: Point[] } | { kind: "clear" };
+
+/** 도구 상태로 새 획을 시작한다. */
+export function startStroke(tool: "pen" | "eraser", size: PenSize, at: Point): DrawOp {
+  return tool === "eraser"
+    ? { kind: "stroke", color: PAPER, width: ERASER_WIDTH, points: [at] }
+    : { kind: "stroke", color: INK, width: PEN_WIDTHS[size], points: [at] };
+}
+
+/** 진행 중인 획(마지막 동작)에 점을 더한 새 목록. 마지막이 획이 아니면 그대로. */
+export function extendStroke(ops: DrawOp[], at: Point): DrawOp[] {
+  const last = ops[ops.length - 1];
+  if (!last || last.kind !== "stroke") return ops;
+  return [...ops.slice(0, -1), { ...last, points: [...last.points, at] }];
+}
+
+/** 되돌리기: 마지막 동작(획이나 전체 지우기) 하나를 뺀다. */
+export function undo(ops: DrawOp[]): DrawOp[] {
+  return ops.slice(0, -1);
+}
+
+/** 그릴 내용: 마지막 전체 지우기 뒤의 획들과, 불러온 원래 그림을 보일지. */
+export function renderPlan(ops: DrawOp[]): { showBase: boolean; strokes: Extract<DrawOp, { kind: "stroke" }>[] } {
+  let start = 0;
+  for (let i = ops.length - 1; i >= 0; i--) {
+    if (ops[i]?.kind === "clear") {
+      start = i + 1;
+      break;
+    }
+  }
+  const strokes = ops.slice(start).filter((o): o is Extract<DrawOp, { kind: "stroke" }> => o.kind === "stroke");
+  return { showBase: start === 0, strokes };
+}
+
+/** 화면 좌표를 캔버스 픽셀 좌표로 바꾼다 (캔버스가 줄어 보여도 맞게). */
+export function canvasPoint(
+  clientX: number,
+  clientY: number,
+  rect: { left: number; top: number; width: number; height: number },
+  width: number,
+  height: number,
+): Point {
+  const sx = rect.width > 0 ? width / rect.width : 1;
+  const sy = rect.height > 0 ? height / rect.height : 1;
+  return [(clientX - rect.left) * sx, (clientY - rect.top) * sy];
+}
+
+export type NewDrawingResult = { path: string; name: string } | { error: string };
+
+/** 새 그림을 만든다. 연결 오류도 실패 이유로 돌려준다. */
+export async function requestNewDrawing(name: string, fetchFn: typeof fetch = fetch): Promise<NewDrawingResult> {
+  try {
+    const res = await fetchFn("/api/drawing/new", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    const body = (await res.json()) as { path?: unknown; name?: unknown; error?: unknown };
+    if (res.ok && typeof body.path === "string" && typeof body.name === "string") {
+      return { path: body.path, name: body.name };
+    }
+    return { error: typeof body.error === "string" ? body.error : "그림을 만들지 못했어요." };
+  } catch {
+    return { error: "그림을 만들지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요." };
+  }
+}
+
+/** 그림을 PNG 로 저장한다. 성공하면 true. */
+export async function saveDrawing(path: string, png: Blob, fetchFn: typeof fetch = fetch): Promise<boolean> {
+  try {
+    const res = await fetchFn(`/api/drawing?path=${encodeURIComponent(path)}`, {
+      method: "PUT",
+      headers: { "content-type": "image/png" },
+      body: png,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export type MemoDecision = { ok: true; path?: string } | { ok: false; error: string };
+
+/** '읽은 내용 확인' 카드를 적용(문서 만들기)하거나 취소한다. 적용하면 만든 문서의 경로를 돌려준다. */
+export async function decideDrawingMemo(
+  action: "apply" | "cancel",
+  id: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<MemoDecision> {
+  const failed = action === "apply" ? "메모로 문서를 만들지 못했어요." : "확인 카드를 취소하지 못했어요.";
+  try {
+    const res = await fetchFn(`/api/drawing/${action}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id }),
+    });
+    const body = (await res.json()) as { path?: unknown; error?: unknown };
+    if (!res.ok) return { ok: false, error: typeof body.error === "string" ? body.error : failed };
+    return { ok: true, path: typeof body.path === "string" ? body.path : undefined };
+  } catch {
+    return { ok: false, error: failed };
+  }
+}
+
+/** 확인 카드에 보일 결과 종류 이름. */
+export function targetLabel(target: "ppt" | "xlsx"): string {
+  return target === "xlsx" ? "엑셀" : "PPT";
+}

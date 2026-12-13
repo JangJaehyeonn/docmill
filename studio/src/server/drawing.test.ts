@@ -1,0 +1,211 @@
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { inflateSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vitest";
+import { createApp } from "./app";
+import { defaultAgentCommand } from "./chat";
+import {
+  blankPng,
+  createDrawing,
+  drawingPromptLines,
+  drawingTarget,
+  isDrawingFile,
+  isPng,
+  memoPathFor,
+  memoStamp,
+  parseMemoDoc,
+  pickDrawingMemo,
+  type PendingMemo,
+} from "./drawing";
+import { listFiles, resolveInWorkspace } from "./workspace";
+
+function workspace(): string {
+  const root = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "studio-draw-"))), "ws");
+  mkdirSync(root);
+  return root;
+}
+
+describe("drawing helpers", () => {
+  it("만든 빈 그림은 흰색 PNG 이고 같은 크기면 같은 바이트다", () => {
+    const png = blankPng(4, 2);
+    expect(isPng(png)).toBe(true);
+    expect(png.equals(blankPng(4, 2))).toBe(true);
+    expect(png.readUInt32BE(16)).toBe(4);
+    expect(png.readUInt32BE(20)).toBe(2);
+    const idatAt = png.indexOf("IDAT");
+    const len = png.readUInt32BE(idatAt - 4);
+    const raw = inflateSync(png.subarray(idatAt + 4, idatAt + 4 + len));
+    expect([...raw]).toEqual([0, ...Array(12).fill(255), 0, ...Array(12).fill(255)]);
+    expect(isPng(Buffer.from("not png"))).toBe(false);
+  });
+
+  it("그림 이름 옆에 .memo.md 메모 경로를 만든다", () => {
+    expect(memoPathFor("스케치.png")).toBe("스케치.memo.md");
+    expect(memoPathFor("sub/a.PNG")).toBe("sub/a.memo.md");
+    expect(isDrawingFile("sub/a.PNG")).toBe(true);
+    expect(isDrawingFile("a.pptx")).toBe(false);
+  });
+
+  it("메시지에 엑셀·표 이야기가 있으면 xlsx, 아니면 PPT 를 고른다", () => {
+    expect(drawingTarget("PPT로 만들어 줘")).toBe("ppt");
+    expect(drawingTarget("엑셀로 옮겨 줘")).toBe("xlsx");
+    expect(drawingTarget("표로 정리해 줘")).toBe("xlsx");
+    expect(drawingTarget("정리해 줘")).toBe("ppt");
+  });
+
+  it("에이전트 안내에 그림·메모 절대 경로와 결과 종류가 들어간다", () => {
+    const text = drawingPromptLines("/w/a.png", "/w/a.memo.md", "xlsx").join("\n");
+    expect(text).toContain("/w/a.png");
+    expect(text).toContain("/w/a.memo.md");
+    expect(text).toContain("엑셀 파일은 직접 만들지 마세요");
+  });
+
+  it("기본 에이전트 명령은 메모 파일 하나에만 쓰기를 허락한다", () => {
+    expect(defaultAgentCommand()).not.toContain("Edit(");
+    if (process.platform !== "win32") {
+      expect(defaultAgentCommand(["/w/it's.memo.md"])).toContain(`'Edit(//w/it'\\''s.memo.md)'`);
+    }
+  });
+
+  it("memo-doc 출력에서 경로나 오류를 읽는다", () => {
+    expect(parseMemoDoc('{"path": "/w/결과/a.pptx", "run_id": "x"}')).toEqual({ path: "/w/결과/a.pptx" });
+    expect(parseMemoDoc('{"error": "없는 숫자", "step": "verify_numbers"}')).toEqual({ error: "없는 숫자" });
+    expect("error" in parseMemoDoc("oops")).toBe(true);
+  });
+});
+
+describe("drawing files", () => {
+  it("새 그림은 작업 폴더 안 png 로 만들어지고 목록에 보인다", async () => {
+    const root = workspace();
+    expect(await createDrawing(root, "선그림")).toBe("선그림.png");
+    expect(isPng(readFileSync(path.join(root, "선그림.png")))).toBe(true);
+    expect(await listFiles(root)).toContain("선그림.png");
+    expect(await resolveInWorkspace(root, "선그림.png")).toBe("선그림.png");
+    await expect(createDrawing(root, "선그림")).rejects.toThrow("이미");
+    await expect(createDrawing(root, "../밖")).rejects.toThrow("작업 폴더");
+  });
+
+  it("메모가 새로 생기거나 바뀐 경우에만 확인 카드를 만든다", async () => {
+    const root = workspace();
+    const store = new Map<string, PendingMemo>();
+    const memo = path.join(root, "a.memo.md");
+    expect(await pickDrawingMemo(store, root, "a.memo.md", null, "ppt")).toBeNull();
+    writeFileSync(memo, "# 제목\n");
+    const before = await memoStamp(memo);
+    expect(await pickDrawingMemo(store, root, "a.memo.md", before, "ppt")).toBeNull();
+    const made = await pickDrawingMemo(store, root, "a.memo.md", null, "xlsx");
+    expect(made).toMatchObject({ memo: "a.memo.md", target: "xlsx", text: "# 제목\n" });
+    expect(store.get(made?.id ?? "")).toEqual({ memo: "a.memo.md", target: "xlsx" });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("drawing API", () => {
+  let server: ReturnType<typeof createApp> | null = null;
+  afterEach(() => {
+    server?.close();
+    server = null;
+  });
+
+  function start(root: string, agentCmd?: string): Promise<number> {
+    const base = path.dirname(root);
+    mkdirSync(path.join(base, "client"), { recursive: true });
+    writeFileSync(path.join(base, "client", "index.html"), "<html></html>");
+    server = createApp({ workspace: root, clientDir: path.join(base, "client"), recentFile: path.join(base, "r.json"), agentCmd });
+    const s = server;
+    return new Promise((resolve) => s.listen(0, "127.0.0.1", () => resolve((s.address() as AddressInfo).port)));
+  }
+
+  it("그림을 만들고 읽고 PNG 만 저장한다", async () => {
+    const root = workspace();
+    const port = await start(root);
+    const base = `http://127.0.0.1:${port}`;
+    const made = await fetch(`${base}/api/drawing/new`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "그림" }),
+    });
+    expect(await made.json()).toEqual({ path: "그림.png", name: "그림.png" });
+    const url = `${base}/api/drawing?path=${encodeURIComponent("그림.png")}`;
+    const got = Buffer.from(await (await fetch(url)).arrayBuffer());
+    expect(got.equals(blankPng())).toBe(true);
+    const put = (type: string, body: Buffer): Promise<Response> =>
+      fetch(url, { method: "PUT", headers: { "content-type": type }, body });
+    expect((await put("text/plain", blankPng(2, 2))).status).toBe(415);
+    expect((await put("image/png", Buffer.from("nope"))).status).toBe(400);
+    expect((await put("image/png", blankPng(2, 2))).status).toBe(200);
+    expect(readFileSync(path.join(root, "그림.png")).equals(blankPng(2, 2))).toBe(true);
+    writeFileSync(path.join(root, "a.md"), "x");
+    expect((await fetch(`${base}/api/drawing?path=a.md`)).status).toBe(400);
+  });
+
+  it("그림 탭 채팅: 에이전트가 쓴 메모를 확인 카드로 보내고, 적용하면 memo-doc 으로 문서를 만든다", async () => {
+    const root = workspace();
+    writeFileSync(path.join(root, "스케치.png"), blankPng(2, 2));
+    const bin = mkdtempSync(path.join(tmpdir(), "fake-docmill-"));
+    const log = path.join(bin, "calls.txt");
+    writeFileSync(
+      path.join(bin, "docmill"),
+      [
+        "#!/bin/sh",
+        `echo "$*" >> "${log}"`,
+        'if [ "$1" = mask-doc ]; then cat > /dev/null; echo \'{"documents": [], "message": "엑셀로 옮겨 줘", "table": {}}\'; exit 0; fi',
+        `if [ "$1" = memo-doc ]; then mkdir -p "${root}/결과"; echo x > "${root}/결과/스케치.memo.xlsx"; echo '{"path": "${root}/결과/스케치.memo.xlsx"}'; exit 0; fi`,
+        "exit 1",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const agent = path.join(bin, "agent.sh");
+    const memo = path.join(root, "스케치.memo.md");
+    writeFileSync(
+      agent,
+      [
+        "#!/bin/sh",
+        `cat > "${bin}/prompt.txt"`,
+        `printf '영업: 120\\n' > "${memo}"`,
+        `echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t0","name":"Write","input":{}}]}}'`,
+        `echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t0","content":"{\\"path\\": \\"${memo}\\"}"}]}}'`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${bin}${path.delimiter}${oldPath ?? ""}`;
+    try {
+      const port = await start(root, agent);
+      const base = `http://127.0.0.1:${port}`;
+      const res = await fetch(`${base}/api/chat`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ message: "엑셀로 옮겨 줘", tabs: ["스케치.png"], active: "스케치.png" }),
+      });
+      const events = (await res.text())
+        .trim()
+        .split("\n")
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      const prompt = readFileSync(path.join(bin, "prompt.txt"), "utf-8");
+      expect(prompt).toContain(`활성 파일: ${path.join(root, "스케치.png")}`);
+      expect(prompt).toContain(memo);
+      // 메모는 탭으로 열지 않는다
+      const result = events.find((e) => e.type === "tool_result");
+      expect(result?.paths).toEqual([]);
+      const card = events.find((e) => e.type === "memo_preview");
+      expect(card).toMatchObject({ memo: "스케치.memo.md", target: "xlsx", text: "영업: 120\n" });
+      const decide = (action: string, id: unknown): Promise<Response> =>
+        fetch(`${base}/api/drawing/${action}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ id }),
+        });
+      const applied = await decide("apply", card?.id);
+      expect(await applied.json()).toEqual({ ok: true, path: "결과/스케치.memo.xlsx" });
+      expect(readFileSync(log, "utf-8")).toContain(`memo-doc ${memo} --kind xlsx --out-dir ${root}/결과`);
+      // 한 번 결정한 카드는 다시 쓸 수 없다
+      expect((await decide("cancel", card?.id)).status).toBe(404);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+  });
+});
