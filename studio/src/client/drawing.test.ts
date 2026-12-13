@@ -15,6 +15,7 @@ import {
   queueDrawingSave,
   renderPlan,
   requestNewDrawing,
+  saveDrawing,
   saveDrawingBeforeChat,
   setDrawingDraft,
   startStroke,
@@ -91,6 +92,17 @@ describe("drawing requests", () => {
     ]);
     const applied = setMemoStatus(items, "m1", "applied") as Extract<ChatItem, { kind: "memo" }>[];
     expect(applied[0]?.status).toBe("applied");
+  });
+});
+
+describe("saveDrawing", () => {
+  it("읽을 때 받은 파일 세대를 저장 요청 헤더에 싣는다", async () => {
+    const fetchFn = vi.fn(() => Promise.resolve(new Response("{}", { status: 200 })));
+    expect(await saveDrawing("a.png", new Blob(["x"]), "3", fetchFn as unknown as typeof fetch)).toBe(true);
+    const init = (fetchFn.mock.calls[0] as unknown as [string, RequestInit])[1];
+    expect(init.headers).toEqual({ "content-type": "image/png", "x-drawing-generation": "3" });
+    const stale = vi.fn(() => Promise.resolve(new Response("{}", { status: 409 })));
+    expect(await saveDrawing("a.png", new Blob(["x"]), "2", stale as unknown as typeof fetch)).toBe(false);
   });
 });
 

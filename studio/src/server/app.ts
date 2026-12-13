@@ -43,6 +43,8 @@ import { createMemo, listFiles, resolveInWorkspace, resolveMemo, WorkspaceError 
 import { sentenceRefs } from "./sentences.js";
 import {
   createDrawing,
+  DRAWING_GENERATION_HEADER,
+  DrawingGenerations,
   drawingPromptLines,
   drawingTarget,
   dropAllMemoSnapshotsSync,
@@ -152,6 +154,8 @@ const pendingPreviews = new Map<string, PendingPreview>();
 
 /** '읽은 내용 확인' 카드를 기다리는 그림 메모 (ID → 메모·결과 종류, FR-67). */
 const pendingMemos = new Map<string, PendingMemo>();
+/** 경로별 그림 파일 세대 (옛 파일을 대상으로 한 늦은 저장을 거부한다). */
+const drawingGenerations = new DrawingGenerations();
 
 const NO_SERVER_ERROR = "문서 서버에 연결되지 않아 PDF로 내보낼 수 없어요.";
 
@@ -403,6 +407,8 @@ async function newDrawing(
     if (err instanceof WorkspaceError) return sendJson(res, 400, { error: err.message });
     throw err;
   }
+  // 같은 경로의 옛 그림을 대상으로 한 늦은 저장이 새 그림을 덮지 않게 세대를 올린다.
+  drawingGenerations.bump(rel);
   try {
     await addRecent(opts.recentFile, await fs.realpath(opts.workspace), rel);
   } catch (err) {
@@ -425,7 +431,11 @@ async function drawingFile(
   if (!file) return;
   if (!isDrawingFile(file.rel)) return sendJson(res, 400, { error: "그림 파일(png)이 아닙니다." });
   if (req.method === "GET") {
-    res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" });
+    res.writeHead(200, {
+      "content-type": "image/png",
+      "cache-control": "no-store",
+      [DRAWING_GENERATION_HEADER]: drawingGenerations.current(file.rel),
+    });
     res.end(await fs.readFile(file.abs));
     return;
   }
@@ -436,9 +446,17 @@ async function drawingFile(
   const data = await readBytes(req, MAX_DRAWING_BYTES);
   if (!data) return sendJson(res, 413, { error: "그림이 너무 큽니다." });
   if (!isPng(data)) return sendJson(res, 400, { error: "PNG 그림이 아닙니다." });
+  const requested = req.headers[DRAWING_GENERATION_HEADER];
   // 휴지통 이동과 같은 잠금 안에서 확인하고 교체해, 지운 그림을 되살리지 않는다.
-  const saved = await withFileLock(file.rel, () => writeExistingMemo(file.abs, data));
-  if (!saved) return sendJson(res, 404, { error: "그림 파일이 없어 저장하지 못했습니다." });
+  // 읽은 뒤 휴지통·새 그림으로 같은 경로의 파일이 바뀌었으면(세대가 다르면) 새 파일을 덮지 않는다.
+  const saved = await withFileLock(file.rel, async () => {
+    if (!drawingGenerations.accepts(file.rel, typeof requested === "string" ? requested : undefined)) return "stale";
+    return (await writeExistingMemo(file.abs, data)) ? "ok" : "missing";
+  });
+  if (saved === "stale") {
+    return sendJson(res, 409, { error: "그림 파일이 바뀌어 저장하지 않았어요. 그림을 다시 열어 주세요." });
+  }
+  if (saved === "missing") return sendJson(res, 404, { error: "그림 파일이 없어 저장하지 못했습니다." });
   sendJson(res, 200, { ok: true, bytes: data.length });
 }
 
@@ -458,11 +476,14 @@ async function decideMemo(
   const body = (await readBody(req)) as { id?: unknown };
   const id = typeof body.id === "string" ? body.id : "";
   const pending = pendingMemos.get(id);
+  // 이미 없어진(만료·처리된) 카드의 취소는 성공으로 처리해 화면이 카드를 닫을 수 있게 한다.
+  if (!pending && action === "cancel") return sendJson(res, 200, { ok: true });
   if (!pending) return sendJson(res, 404, { error: "확인을 기다리는 메모가 아닙니다." });
   // 처리 전에 ID 를 가져가 같은 카드의 겹친 결정을 막는다.
   pendingMemos.delete(id);
   if (isMemoExpired(pending, Date.now())) {
     await dropMemoSnapshot(pending);
+    if (action === "cancel") return sendJson(res, 200, { ok: true });
     return sendJson(res, 404, { error: "확인 시간이 지났어요. 그림 탭에서 다시 채팅해 주세요." });
   }
   if (action === "cancel") {
@@ -538,9 +559,14 @@ async function moveToTrash(
   const result = await withFileLock(file.rel, async () => {
     // 링크 여부는 CLI가 원래 경로로 검사하므로, 실제 경로로 바꾸지 않은 요청 경로를 넘긴다.
     const r = await runTrash(command, String(body.path ?? ""), root);
-    if (!r.error) sessionKeys.delete(file.rel);
+    if (!r.error) {
+      sessionKeys.delete(file.rel);
+      drawingGenerations.bump(file.rel);
+    }
     return r;
   });
+  // 되돌린 파일이 원래 경로에 다시 생기므로 그 경로의 그림 세대도 올린다.
+  if (!result.error && result.path) drawingGenerations.bump(result.path);
   sendJson(res, result.error ? 400 : 200, result);
 }
 

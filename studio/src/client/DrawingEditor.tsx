@@ -3,6 +3,7 @@ import {
   canvasPoint,
   extendStroke,
   claimDrawingDraft,
+  DRAWING_GENERATION_HEADER,
   getDrawingDraft,
   markDrawingSaved,
   PAPER,
@@ -33,6 +34,8 @@ export function DrawingEditor({ path, register }: Props) {
   // 초안 소유 토큰(마운트 세대)과 초안 계보. 소유하지 않은 초안은 고치지 않는다.
   const owner = useRef(0);
   const epoch = useRef(0);
+  // 그림을 읽을 때 서버가 준 파일 세대. 저장 요청에 실어 옛 파일 대상 저장을 서버가 거부하게 한다.
+  const generation = useRef<string | undefined>(undefined);
   const drawingNow = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
@@ -79,6 +82,7 @@ export function DrawingEditor({ path, register }: Props) {
       version: version.current,
       savedVersion: savedVersion.current,
       epoch: epoch.current,
+      generation: generation.current,
     });
   }, [path]);
 
@@ -102,6 +106,7 @@ export function DrawingEditor({ path, register }: Props) {
       ops.current = draft.ops;
       version.current = draft.version;
       savedVersion.current = draft.savedVersion;
+      generation.current = draft.generation;
       setCount(draft.ops.length);
       setDims({ width: draft.base.width, height: draft.base.height });
       setLoaded(true);
@@ -110,11 +115,13 @@ export function DrawingEditor({ path, register }: Props) {
     fetch(`/api/drawing?path=${encodeURIComponent(path)}`, { cache: "no-store" })
       .then(async (r) => {
         if (!r.ok) throw new Error("load");
-        return createImageBitmap(await r.blob());
+        const gen = r.headers.get(DRAWING_GENERATION_HEADER) ?? undefined;
+        return { img: await createImageBitmap(await r.blob()), gen };
       })
-      .then((img) => {
+      .then(({ img, gen }) => {
         if (stopped) return;
         base.current = img;
+        generation.current = gen;
         ops.current = [];
         version.current = 0;
         savedVersion.current = 0;
@@ -151,7 +158,7 @@ export function DrawingEditor({ path, register }: Props) {
         const at = version.current;
         const mine = epoch.current;
         const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-        const ok = png !== null && (await saveDrawing(path, png));
+        const ok = png !== null && (await saveDrawing(path, png, generation.current));
         if (ok) {
           savedVersion.current = Math.max(savedVersion.current, at);
           // 초안의 획 목록은 소유한 편집기만 바꾸고, 저장 번호는 이 스냅샷 기준으로만 올린다.

@@ -134,6 +134,8 @@ export interface DrawingDraft<B = ImageBitmap> {
   savedVersion: number;
   /** 디스크에서 그림을 불러온 계보. 휴지통·새 그림으로 초안을 버리면 새 계보가 된다. */
   epoch: number;
+  /** 그림을 읽을 때 서버가 준 파일 세대. 저장 요청에 실어 보낸다. */
+  generation?: string;
 }
 
 const drafts = new Map<string, DrawingDraft>();
@@ -184,12 +186,25 @@ export function discardDrawingDraft(path: string): void {
   draftOwners.delete(path);
 }
 
-/** 그림을 PNG 로 저장한다. 성공하면 true. */
-export async function saveDrawing(path: string, png: Blob, fetchFn: typeof fetch = fetch): Promise<boolean> {
+/** 그림 읽기 응답·저장 요청의 파일 세대 헤더 (서버와 같은 이름). */
+export const DRAWING_GENERATION_HEADER = "x-drawing-generation";
+
+/**
+ * 그림을 PNG 로 저장한다. 성공하면 true. `generation` 은 그림을 읽을 때 받은 파일 세대로,
+ * 그 뒤 같은 경로의 파일이 휴지통·새 그림으로 바뀌었으면 서버가 저장을 거부한다.
+ */
+export async function saveDrawing(
+  path: string,
+  png: Blob,
+  generation?: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<boolean> {
+  const headers: Record<string, string> = { "content-type": "image/png" };
+  if (generation !== undefined) headers[DRAWING_GENERATION_HEADER] = generation;
   try {
     const res = await fetchFn(`/api/drawing?path=${encodeURIComponent(path)}`, {
       method: "PUT",
-      headers: { "content-type": "image/png" },
+      headers,
       body: png,
     });
     return res.ok;

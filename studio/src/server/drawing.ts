@@ -11,8 +11,8 @@ export const MAX_DRAWING_BYTES = 32 * 1024 * 1024;
 /** 확인 카드를 기다리는 시간 (1시간). 지나면 대기 항목과 메모 사본을 지운다. */
 export const MEMO_CONFIRM_TTL_MS = 60 * 60 * 1000;
 
-/** 확인 카드에 보여 줄 메모 글자 수 상한. */
-export const MEMO_PREVIEW_CHARS = 4000;
+/** 그림 읽기 응답과 저장 요청에 싣는 파일 세대 헤더. */
+export const DRAWING_GENERATION_HEADER = "x-drawing-generation";
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
@@ -50,14 +50,15 @@ export function memoPathFor(drawingRel: string): string {
 
 /**
  * 사용자 메시지에서 만들 결과 종류를 고른다. PPT·엑셀을 직접 말했으면 그것을 따르고(둘 다면 먼저 나온 쪽),
- * 말하지 않았을 때만 표 이야기(`표로` 등)로 xlsx 를 고른다. 아무 말도 없으면 PPT.
+ * 말하지 않았을 때만 표 이야기(`표`·`시트`)로 xlsx 를 고른다. 아무 말도 없으면 PPT.
  */
 export function drawingTarget(message: string): DrawingTarget {
   const ppt = message.search(/ppt|pptx|파워\s*포인트|powerpoint|슬라이드|발표\s*자료/i);
   const xlsx = message.search(/엑셀|xlsx|excel|스프레드\s*시트/i);
   if (ppt >= 0 && (xlsx < 0 || ppt < xlsx)) return "ppt";
   if (xlsx >= 0) return "xlsx";
-  return /시트|표로/.test(message) ? "xlsx" : "ppt";
+  // '발표'·'대표'·'공표'·'표지'의 '표'는 표 요청이 아니다.
+  return /시트|(?<![발대공])표(?!지)/.test(message) ? "xlsx" : "ppt";
 }
 
 /** 그림 탭이 활성일 때 에이전트 입력에 붙일 안내 줄. 그림은 에이전트가 읽고 파일은 docmill 도구가 만든다. */
@@ -159,7 +160,7 @@ export async function pickDrawingMemo(
   const snapshot = await snapshotMemo(text, path.posix.basename(rel));
   const id = randomUUID();
   store.set(id, { memo: rel, target, snapshot, expires: now + MEMO_CONFIRM_TTL_MS });
-  return { id, memo: rel, target, text: text.slice(0, MEMO_PREVIEW_CHARS) };
+  return { id, memo: rel, target, text };
 }
 
 /**
@@ -215,4 +216,30 @@ export function runMemoDoc(
       },
     );
   });
+}
+
+/**
+ * 경로별 그림 파일 세대. 휴지통 이동·되돌리기·새 그림 만들기로 같은 경로의 파일이 바뀔 때 오른다.
+ * 저장 요청은 읽을 때 받은 세대를 실어 보내고, 서버는 잠금 안에서 세대를 비교해 옛 파일 대상 저장을 거부한다.
+ */
+export class DrawingGenerations {
+  private readonly gens = new Map<string, number>();
+
+  /** 경로의 지금 세대 (기록이 없으면 "0"). */
+  current(rel: string): string {
+    return String(this.gens.get(rel) ?? 0);
+  }
+
+  /** 경로의 파일이 바뀌었음을 적어 세대를 올린다. */
+  bump(rel: string): void {
+    this.gens.set(rel, (this.gens.get(rel) ?? 0) + 1);
+  }
+
+  /**
+   * 요청 세대로 저장해도 되는지. 서버가 그 경로의 세대 변화를 모르면(서버 재시작 등) 허용하고,
+   * 알면 요청 세대가 지금 세대와 같을 때만 허용한다.
+   */
+  accepts(rel: string, requested: string | undefined): boolean {
+    return !this.gens.has(rel) || requested === this.current(rel);
+  }
 }

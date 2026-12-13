@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,6 +7,7 @@ import { createApp } from "./app";
 import { defaultAgentCommand, escapeRulePath } from "./chat";
 import {
   createDrawing,
+  DrawingGenerations,
   drawingPromptLines,
   drawingTarget,
   dropAllMemoSnapshotsSync,
@@ -60,6 +61,25 @@ describe("drawing helpers", () => {
     expect(drawingTarget("표로 정리해서 엑셀로 줘")).toBe("xlsx");
     expect(drawingTarget("엑셀로 만들고 나중에 PPT도")).toBe("xlsx");
     expect(drawingTarget("시트에 정리해 줘")).toBe("xlsx");
+  });
+
+  it("'표로'가 없어도 표 요청이면 xlsx, 발표·표지 이야기는 PPT 를 고른다", () => {
+    expect(drawingTarget("표 만들어 줘")).toBe("xlsx");
+    expect(drawingTarget("이 내용을 표에 넣어 줘")).toBe("xlsx");
+    expect(drawingTarget("발표용으로 정리해 줘")).toBe("ppt");
+    expect(drawingTarget("표지 넣어서 정리해 줘")).toBe("ppt");
+    expect(drawingTarget("PPT 안에 표 만들어 줘")).toBe("ppt");
+  });
+
+  it("그림 세대: 모르는 경로는 허용하고, 바뀐 뒤에는 지금 세대의 저장만 허용한다", () => {
+    const gens = new DrawingGenerations();
+    expect(gens.current("a.png")).toBe("0");
+    expect(gens.accepts("a.png", undefined)).toBe(true);
+    gens.bump("a.png");
+    expect(gens.accepts("a.png", "0")).toBe(false);
+    expect(gens.accepts("a.png", undefined)).toBe(false);
+    expect(gens.accepts("a.png", gens.current("a.png"))).toBe(true);
+    expect(gens.accepts("b.png", "0")).toBe(true);
   });
 
   it("에이전트 안내에 그림·메모 절대 경로와 결과 종류가 들어간다", () => {
@@ -133,6 +153,13 @@ describe("drawing files", () => {
     expect(await pickDrawingMemo(store, root, "a.memo.md", before, "ppt")).toBeNull();
     const made = await pickDrawingMemo(store, root, "a.memo.md", null, "xlsx");
     expect(made).toMatchObject({ memo: "a.memo.md", target: "xlsx", text: "# 제목\n" });
+    // 확인 카드에는 적용할 메모 전체를 보낸다 (긴 메모도 자르지 않는다).
+    const long = `# 긴 메모\n${"- 항목\n".repeat(2000)}`;
+    writeFileSync(path.join(root, "long.memo.md"), long);
+    const longCard = await pickDrawingMemo(store, root, "long.memo.md", null, "ppt");
+    expect(longCard?.text).toBe(long);
+    const longPending = store.get(longCard?.id ?? "");
+    if (longPending) await dropMemoSnapshot(longPending);
     const pending = store.get(made?.id ?? "");
     expect(pending).toMatchObject({ memo: "a.memo.md", target: "xlsx" });
     // 확인 시점 내용의 사본을 원래 파일 이름으로 떠 둔다: 뒤에 메모가 바뀌어도 사본은 그대로다.
@@ -214,14 +241,41 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
     const made = await create("image/png", fakePng(1));
     expect(await made.json()).toEqual({ path: "그림.png", name: "그림.png" });
     const url = `${base}/api/drawing?path=${encodeURIComponent("그림.png")}`;
-    const got = Buffer.from(await (await fetch(url)).arrayBuffer());
-    expect(got.equals(fakePng(1))).toBe(true);
+    const read = await fetch(url);
+    const gen = read.headers.get("x-drawing-generation") ?? "";
+    expect(Buffer.from(await read.arrayBuffer()).equals(fakePng(1))).toBe(true);
     const put = (type: string, body: Buffer): Promise<Response> =>
-      fetch(url, { method: "PUT", headers: { "content-type": type }, body: new Uint8Array(body) });
+      fetch(url, {
+        method: "PUT",
+        headers: { "content-type": type, "x-drawing-generation": gen },
+        body: new Uint8Array(body),
+      });
+    // 세대 없이 보낸 저장은 새로 만든 그림을 덮지 않는다.
+    expect(
+      (await fetch(url, { method: "PUT", headers: { "content-type": "image/png" }, body: new Uint8Array(fakePng(9)) }))
+        .status,
+    ).toBe(409);
     expect((await put("text/plain", fakePng(2))).status).toBe(415);
     expect((await put("image/png", Buffer.from("nope"))).status).toBe(400);
     expect((await put("image/png", fakePng(2))).status).toBe(200);
     expect(readFileSync(path.join(root, "그림.png")).equals(fakePng(2))).toBe(true);
+    // 새 그림을 같은 경로에 다시 만들면, 그 전에 읽은 세대로 보낸 늦은 저장은 새 그림을 덮지 않는다.
+    const oldGen = (await fetch(url)).headers.get("x-drawing-generation") ?? "";
+    const putGen = (gen: string, body: Buffer): Promise<Response> =>
+      fetch(url, {
+        method: "PUT",
+        headers: { "content-type": "image/png", "x-drawing-generation": gen },
+        body: new Uint8Array(body),
+      });
+    expect((await putGen(oldGen, fakePng(3))).status).toBe(200);
+    rmSync(path.join(root, "그림.png"));
+    expect((await create("image/png", fakePng(4))).status).toBe(200);
+    expect((await putGen(oldGen, fakePng(5))).status).toBe(409);
+    expect(readFileSync(path.join(root, "그림.png")).equals(fakePng(4))).toBe(true);
+    const newGen = (await fetch(url)).headers.get("x-drawing-generation") ?? "";
+    expect(newGen).not.toBe(oldGen);
+    expect((await putGen(newGen, fakePng(6))).status).toBe(200);
+    expect(readFileSync(path.join(root, "그림.png")).equals(fakePng(6))).toBe(true);
     writeFileSync(path.join(root, "a.md"), "x");
     expect((await fetch(`${base}/api/drawing?path=a.md`)).status).toBe(400);
   });
@@ -294,8 +348,9 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
       expect(call).toMatch(/\/스케치\.memo\.md --kind xlsx --out-dir /);
       expect(call).toContain(`--out-dir ${root}/결과`);
       expect(call).not.toContain(`memo-doc ${memo} `);
-      // 한 번 결정한 카드는 다시 쓸 수 없다
-      expect((await decide("cancel", card?.id)).status).toBe(404);
+      // 한 번 결정한 카드는 다시 적용할 수 없고, 이미 없어진 카드의 취소는 성공으로 닫는다
+      expect((await decide("apply", card?.id)).status).toBe(404);
+      expect((await decide("cancel", card?.id)).status).toBe(200);
       // 카드를 취소하면 memo-doc 을 부르지 않는다
       const again = await fetch(`${base}/api/chat`, {
         method: "POST",
