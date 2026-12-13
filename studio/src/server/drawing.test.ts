@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "./app";
-import { defaultAgentCommand } from "./chat";
+import { defaultAgentCommand, escapeRulePath } from "./chat";
 import {
   createDrawing,
   drawingPromptLines,
@@ -72,6 +72,14 @@ describe("drawing helpers", () => {
     expect(defaultAgentCommand()).toContain("mcp__docmill__*");
     if (process.platform !== "win32") {
       expect(defaultAgentCommand(["/w/it's.memo.md"])).toContain(`'Edit(//w/it'\\''s.memo.md)'`);
+    }
+  });
+
+  it("권한 규칙 경로의 glob 문자를 이스케이프해 파일 이름 그대로 맞춘다", () => {
+    expect(escapeRulePath("/w/보고서[초안]*?.memo.md")).toBe("/w/보고서\\[초안\\]\\*\\?.memo.md");
+    expect(escapeRulePath("/w/a.memo.md")).toBe("/w/a.memo.md");
+    if (process.platform !== "win32") {
+      expect(defaultAgentCommand(["/w/보고서[초안].memo.md"])).toContain("'Edit(//w/보고서\\[초안\\].memo.md)'");
     }
   });
 

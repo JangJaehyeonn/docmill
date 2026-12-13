@@ -66,6 +66,14 @@ function shellQuote(value: string, win: boolean): string {
 }
 
 /**
+ * Claude Code 권한 규칙의 경로는 gitignore 식 패턴이라 `*`·`?`·`[`·`]`·`\\` 가 특수 문자다.
+ * 파일 이름 그대로 맞도록 앞에 `\\` 를 붙여 이스케이프한다.
+ */
+export function escapeRulePath(p: string): string {
+  return p.replace(/[\\*?[\]]/g, "\\$&");
+}
+
+/**
  * 기본 에이전트 명령(claude CLI + docmill MCP 서버).
  * `writable` 을 주면(그림 메모 세션, FR-67) docmill MCP 서버를 붙이지 않고 그 파일들에만 쓰기를 허락한다.
  * 그래야 사용자가 '읽은 내용 확인' 카드에서 적용하기 전에 에이전트가 memo_to_ppt·memo_to_xlsx 로 문서를 만들 수 없다.
@@ -75,7 +83,7 @@ export function defaultAgentCommand(writable: string[] = []): string {
   const head = "claude -p --output-format stream-json --verbose";
   if (writable.length > 0) {
     // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
-    const rules = writable.map((p) => shellQuote(`Edit(/${p.split(path.sep).join("/").replace(/^\/?/, "/")})`, win));
+    const rules = writable.map((p) => shellQuote(`Edit(/${escapeRulePath(p.split(path.sep).join("/")).replace(/^\/?/, "/")})`, win));
     return `${head} --allowedTools ${rules.join(" ")}`;
   }
   const mcp = JSON.stringify({ mcpServers: { docmill: { command: "docmill", args: ["mcp"] } } });

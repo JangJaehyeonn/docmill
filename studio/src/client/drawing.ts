@@ -108,6 +108,44 @@ export async function requestNewDrawing(
   }
 }
 
+const saveQueues = new Map<string, Promise<boolean>>();
+
+/**
+ * 같은 그림의 저장을 한 줄로 세운다: 앞 저장(PNG 스냅샷부터 PUT 응답까지)이 끝난 뒤에 다음 저장을 시작한다.
+ * 그래야 늦게 도착한 옛 스냅샷이 새 저장을 덮어쓰지 않는다. 저장 버튼과 채팅 전 저장이 같은 줄을 쓴다.
+ */
+export function queueDrawingSave(path: string, task: () => Promise<boolean>): Promise<boolean> {
+  const prev = saveQueues.get(path) ?? Promise.resolve(true);
+  const run = prev.then(task, task).catch(() => false);
+  saveQueues.set(path, run);
+  void run.then(() => {
+    if (saveQueues.get(path) === run) saveQueues.delete(path);
+  });
+  return run;
+}
+
+/** 탭을 옮겨도 남겨 두는 그림판 초안: 불러온 그림·획 목록(되돌리기 기록)·저장 상태. */
+export interface DrawingDraft<B = ImageBitmap> {
+  base: B;
+  ops: DrawOp[];
+  /** 획 목록이 바뀔 때마다 오르는 번호. */
+  version: number;
+  /** 마지막으로 저장에 성공한 번호. version 과 다르면 저장하지 않은 획이 있다. */
+  savedVersion: number;
+}
+
+const drafts = new Map<string, DrawingDraft>();
+
+/** 경로의 초안을 꺼낸다 (없으면 undefined). */
+export function getDrawingDraft(path: string): DrawingDraft | undefined {
+  return drafts.get(path);
+}
+
+/** 경로의 초안을 남긴다. 편집기가 닫혀도(탭 전환) 다시 열 때 이어서 그린다. */
+export function setDrawingDraft(path: string, draft: DrawingDraft): void {
+  drafts.set(path, draft);
+}
+
 /** 그림을 PNG 로 저장한다. 성공하면 true. */
 export async function saveDrawing(path: string, png: Blob, fetchFn: typeof fetch = fetch): Promise<boolean> {
   try {

@@ -5,12 +5,15 @@ import {
   decideDrawingMemo,
   ERASER_WIDTH,
   extendStroke,
+  getDrawingDraft,
   isDrawingPath,
   PAPER,
   PEN_WIDTHS,
+  queueDrawingSave,
   renderPlan,
   requestNewDrawing,
   saveDrawingBeforeChat,
+  setDrawingDraft,
   startStroke,
   targetLabel,
   undo,
@@ -102,5 +105,45 @@ describe("saveDrawingBeforeChat", () => {
     expect(await saveDrawingBeforeChat("a.docx", save)).toBe(true);
     expect(await saveDrawingBeforeChat(null, save)).toBe(true);
     expect(save).not.toHaveBeenCalled();
+  });
+});
+
+describe("queueDrawingSave", () => {
+  it("같은 그림의 저장은 앞 저장이 끝난 뒤에 시작한다", async () => {
+    const order: string[] = [];
+    let releaseFirst: () => void = () => undefined;
+    const first = queueDrawingSave("q.png", async () => {
+      order.push("A:start");
+      await new Promise<void>((r) => (releaseFirst = r));
+      order.push("A:end");
+      return true;
+    });
+    const second = queueDrawingSave("q.png", () => {
+      order.push("AB:start");
+      return Promise.resolve(true);
+    });
+    await Promise.resolve();
+    expect(order).toEqual(["A:start"]);
+    releaseFirst();
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(order).toEqual(["A:start", "A:end", "AB:start"]);
+  });
+
+  it("앞 저장이 실패해도 다음 저장은 돈다", async () => {
+    const failed = queueDrawingSave("f.png", () => Promise.reject(new Error("x")));
+    const next = queueDrawingSave("f.png", () => Promise.resolve(true));
+    expect(await failed).toBe(false);
+    expect(await next).toBe(true);
+  });
+});
+
+describe("drawing drafts", () => {
+  it("탭을 옮겨도 경로별 초안(획·저장 상태)을 다시 꺼낼 수 있다", () => {
+    expect(getDrawingDraft("d.png")).toBeUndefined();
+    const base = { width: 10, height: 10 } as unknown as ImageBitmap;
+    setDrawingDraft("d.png", { base, ops: [line(1), line(2)], version: 2, savedVersion: 0 });
+    expect(getDrawingDraft("d.png")).toMatchObject({ ops: [line(1), line(2)], version: 2, savedVersion: 0 });
+    expect(getDrawingDraft("e.png")).toBeUndefined();
   });
 });

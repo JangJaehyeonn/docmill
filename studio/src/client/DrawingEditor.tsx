@@ -2,9 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import {
   canvasPoint,
   extendStroke,
+  getDrawingDraft,
   PAPER,
+  queueDrawingSave,
   renderPlan,
   saveDrawing,
+  setDrawingDraft,
   startStroke,
   undo,
   type DrawOp,
@@ -22,6 +25,9 @@ export function DrawingEditor({ path, register }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const base = useRef<ImageBitmap | null>(null);
   const ops = useRef<DrawOp[]>([]);
+  // 획 목록이 바뀐 횟수와 마지막으로 저장한 번호. 둘이 다르면 저장하지 않은 획이 있다.
+  const version = useRef(0);
+  const savedVersion = useRef(0);
   const drawingNow = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [tool, setTool] = useState<"pen" | "eraser">("pen");
@@ -59,15 +65,40 @@ export function DrawingEditor({ path, register }: Props) {
     }
   }, []);
 
+  // 탭을 옮겨도 이어서 그릴 수 있게 지금 상태를 경로별 초안으로 남긴다.
+  const remember = useCallback(() => {
+    if (!base.current) return;
+    setDrawingDraft(path, {
+      base: base.current,
+      ops: ops.current,
+      version: version.current,
+      savedVersion: savedVersion.current,
+    });
+  }, [path]);
+
   const update = (next: DrawOp[]): void => {
     ops.current = next;
+    version.current += 1;
     setCount(next.length);
     setMessage(null);
     redraw();
+    remember();
   };
 
   useEffect(() => {
     let stopped = false;
+    const draft = getDrawingDraft(path);
+    if (draft) {
+      // 저장하지 않은 획·되돌리기 기록이 남은 초안이 있으면 디스크 그림 대신 그것으로 다시 연다.
+      base.current = draft.base;
+      ops.current = draft.ops;
+      version.current = draft.version;
+      savedVersion.current = draft.savedVersion;
+      setCount(draft.ops.length);
+      setDims({ width: draft.base.width, height: draft.base.height });
+      setLoaded(true);
+      return;
+    }
     fetch(`/api/drawing?path=${encodeURIComponent(path)}`, { cache: "no-store" })
       .then(async (r) => {
         if (!r.ok) throw new Error("load");
@@ -77,6 +108,8 @@ export function DrawingEditor({ path, register }: Props) {
         if (stopped) return;
         base.current = img;
         ops.current = [];
+        version.current = 0;
+        savedVersion.current = 0;
         // 캔버스 크기는 불러온 그림 크기를 따른다. 캔버스는 불러온 뒤에 보이고, 보이자마자 그림을 그린다.
         setDims({ width: img.width, height: img.height });
         setLoaded(true);
@@ -94,14 +127,27 @@ export function DrawingEditor({ path, register }: Props) {
     if (loaded) redraw();
   }, [loaded, dims, redraw]);
 
-  const flush = useCallback(async (): Promise<boolean> => {
-    const c = canvas.current;
-    if (!c || !base.current) return false;
-    const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-    const ok = png !== null && (await saveDrawing(path, png));
-    setMessage(ok ? "저장했어요." : "저장하지 못했어요. 다시 시도해 주세요.");
-    return ok;
-  }, [path]);
+  // 저장은 경로별 줄에서 한다: 스냅샷(toBlob)부터 PUT 응답까지 앞 저장이 끝난 뒤에 시작한다.
+  // 실패해도 획 목록(초안)은 그대로 두어 다시 저장할 수 있다.
+  const save = useCallback(
+    (onlyIfDirty: boolean): Promise<boolean> =>
+      queueDrawingSave(path, async () => {
+        const c = canvas.current;
+        if (onlyIfDirty && version.current === savedVersion.current) return true;
+        if (!c || !base.current) return false;
+        const at = version.current;
+        const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
+        const ok = png !== null && (await saveDrawing(path, png));
+        if (ok) savedVersion.current = Math.max(savedVersion.current, at);
+        remember();
+        setMessage(ok ? "저장했어요." : "저장하지 못했어요. 다시 시도해 주세요.");
+        return ok;
+      }),
+    [path, remember],
+  );
+
+  // 바깥(채팅 전 저장)에서는 저장하지 않은 획이 있을 때만 저장한다.
+  const flush = useCallback(() => save(true), [save]);
 
   useEffect(() => {
     register(path, flush);
@@ -134,7 +180,7 @@ export function DrawingEditor({ path, register }: Props) {
         <button type="button" disabled={!loaded} onClick={() => update([...ops.current, { kind: "clear" }])}>
           전체 지우기
         </button>
-        <button type="button" className="primary" disabled={!loaded} onClick={() => void flush()}>
+        <button type="button" className="primary" disabled={!loaded} onClick={() => void save(false)}>
           저장
         </button>
         {message && <span className="hint">{message}</span>}
@@ -156,7 +202,9 @@ export function DrawingEditor({ path, register }: Props) {
         onPointerMove={(e) => {
           if (!drawingNow.current) return;
           ops.current = extendStroke(ops.current, pointAt(e));
+          version.current += 1;
           redraw();
+          remember();
         }}
         onPointerUp={() => {
           drawingNow.current = false;
