@@ -1,12 +1,15 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { promises as fs } from "node:fs";
+import { promises as fs, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { checkNewName, createNewFile, DRAWING_EXTENSIONS, resolveInWorkspace, WorkspaceError } from "./workspace.js";
 
 /** 그림 저장 요청 본문의 최대 크기 (32MB). */
 export const MAX_DRAWING_BYTES = 32 * 1024 * 1024;
+
+/** 확인 카드를 기다리는 시간 (1시간). 지나면 대기 항목과 메모 사본을 지운다. */
+export const MEMO_CONFIRM_TTL_MS = 60 * 60 * 1000;
 
 /** 확인 카드에 보여 줄 메모 글자 수 상한. */
 export const MEMO_PREVIEW_CHARS = 4000;
@@ -90,6 +93,8 @@ export interface PendingMemo {
   target: DrawingTarget;
   /** 카드를 만들 때 떠 둔 메모 사본의 절대 경로 (원래 파일 이름 유지). 적용은 이 사본으로 한다. */
   snapshot: string;
+  /** 이 시각(ms)이 지나면 만료된 카드로 보고 지운다 (새로고침 등으로 카드를 잃은 경우). */
+  expires: number;
 }
 
 /** 확인 카드가 보여 준 메모 내용을 ID별 임시 폴더에 원래 파일 이름으로 떠 둔다. */
@@ -105,6 +110,28 @@ export async function dropMemoSnapshot(pending: PendingMemo): Promise<void> {
   await fs.rm(path.dirname(pending.snapshot), { recursive: true, force: true });
 }
 
+/** 만료된 카드인지 본다. */
+export function isMemoExpired(pending: PendingMemo, now: number): boolean {
+  return pending.expires <= now;
+}
+
+/** 만료된 확인 카드의 대기 항목과 메모 사본을 함께 지운다. 기다리는 정상 카드는 그대로 둔다. */
+export async function pruneExpiredMemos(store: Map<string, PendingMemo>, now: number): Promise<void> {
+  const expired = [...store.entries()].filter(([, p]) => isMemoExpired(p, now));
+  for (const [id, pending] of expired) {
+    store.delete(id);
+    await dropMemoSnapshot(pending);
+  }
+}
+
+/** 서버를 끝낼 때 남은 확인 카드의 대기 항목과 사본을 모두 지운다 (프로세스가 끝나면 카드도 쓸 수 없다). */
+export function dropAllMemoSnapshotsSync(store: Map<string, PendingMemo>): void {
+  for (const pending of store.values()) {
+    rmSync(path.dirname(pending.snapshot), { recursive: true, force: true });
+  }
+  store.clear();
+}
+
 /**
  * 에이전트가 끝난 뒤 그림 메모가 새로 생겼거나 바뀌었으면 확인 카드 정보를 만들어 대기 목록에 넣는다.
  * 메모가 작업 폴더 밖(심볼릭 링크 등)이거나 그대로면 null.
@@ -115,7 +142,10 @@ export async function pickDrawingMemo(
   memoRel: string,
   before: string | null,
   target: DrawingTarget,
+  now: number = Date.now(),
 ): Promise<{ id: string; memo: string; target: DrawingTarget; text: string } | null> {
+  // 새 카드를 만들 때마다 만료된 카드(새로고침으로 잃은 카드 등)의 사본을 정리한다.
+  await pruneExpiredMemos(store, now);
   const abs = path.join(root, ...memoRel.split("/"));
   const after = await memoStamp(abs);
   if (after === null || after === before) return null;
@@ -128,7 +158,7 @@ export async function pickDrawingMemo(
   const text = await fs.readFile(path.join(root, ...rel.split("/")), "utf-8");
   const snapshot = await snapshotMemo(text, path.posix.basename(rel));
   const id = randomUUID();
-  store.set(id, { memo: rel, target, snapshot });
+  store.set(id, { memo: rel, target, snapshot, expires: now + MEMO_CONFIRM_TTL_MS });
   return { id, memo: rel, target, text: text.slice(0, MEMO_PREVIEW_CHARS) };
 }
 

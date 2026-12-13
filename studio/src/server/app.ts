@@ -45,8 +45,10 @@ import {
   createDrawing,
   drawingPromptLines,
   drawingTarget,
+  dropAllMemoSnapshotsSync,
   dropMemoSnapshot,
   isDrawingFile,
+  isMemoExpired,
   isPng,
   MAX_DRAWING_BYTES,
   memoPathFor,
@@ -459,6 +461,10 @@ async function decideMemo(
   if (!pending) return sendJson(res, 404, { error: "확인을 기다리는 메모가 아닙니다." });
   // 처리 전에 ID 를 가져가 같은 카드의 겹친 결정을 막는다.
   pendingMemos.delete(id);
+  if (isMemoExpired(pending, Date.now())) {
+    await dropMemoSnapshot(pending);
+    return sendJson(res, 404, { error: "확인 시간이 지났어요. 그림 탭에서 다시 채팅해 주세요." });
+  }
   if (action === "cancel") {
     await dropMemoSnapshot(pending);
     return sendJson(res, 200, { ok: true });
@@ -1147,7 +1153,7 @@ export function isLoopback(address: string | undefined): boolean {
 
 /** studio HTTP 서버를 만든다 (listen 은 호출자가 한다). */
 export function createApp(opts: AppOptions): http.Server {
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     let pathname: string;
     let query: URLSearchParams;
     try {
@@ -1178,4 +1184,7 @@ export function createApp(opts: AppOptions): http.Server {
       else res.end();
     });
   });
+  // 서버를 끝내면 확인 카드도 쓸 수 없으므로 남은 메모 사본(임시 폴더)을 지운다.
+  server.on("close", () => dropAllMemoSnapshotsSync(pendingMemos));
+  return server;
 }

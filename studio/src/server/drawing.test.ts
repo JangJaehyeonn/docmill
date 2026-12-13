@@ -9,7 +9,9 @@ import {
   createDrawing,
   drawingPromptLines,
   drawingTarget,
+  dropAllMemoSnapshotsSync,
   dropMemoSnapshot,
+  MEMO_CONFIRM_TTL_MS,
   isDrawingFile,
   isPng,
   memoPathFor,
@@ -139,6 +141,33 @@ describe("drawing files", () => {
     expect(readFileSync(pending?.snapshot ?? "", "utf-8")).toBe("# 제목\n");
     if (pending) await dropMemoSnapshot(pending);
     expect(existsSync(pending?.snapshot ?? "")).toBe(false);
+  });
+
+  it("새 카드를 만들 때 만료된 카드의 대기 항목과 사본을 지우고 정상 카드는 둔다", async () => {
+    const root = workspace();
+    const store = new Map<string, PendingMemo>();
+    const t0 = 1_000_000;
+    writeFileSync(path.join(root, "old.memo.md"), "# 옛 카드\n");
+    const old = await pickDrawingMemo(store, root, "old.memo.md", null, "ppt", t0);
+    writeFileSync(path.join(root, "live.memo.md"), "# 대기 카드\n");
+    const live = await pickDrawingMemo(store, root, "live.memo.md", null, "ppt", t0 + MEMO_CONFIRM_TTL_MS - 10);
+    const oldSnap = store.get(old?.id ?? "")?.snapshot ?? "";
+    const liveSnap = store.get(live?.id ?? "")?.snapshot ?? "";
+    expect(store.get(old?.id ?? "")?.expires).toBe(t0 + MEMO_CONFIRM_TTL_MS);
+    // 옛 카드가 만료된 뒤 새 카드를 만든다.
+    writeFileSync(path.join(root, "new.memo.md"), "# 새 카드\n");
+    const fresh = await pickDrawingMemo(store, root, "new.memo.md", null, "xlsx", t0 + MEMO_CONFIRM_TTL_MS);
+    expect(store.has(old?.id ?? "")).toBe(false);
+    expect(existsSync(oldSnap)).toBe(false);
+    expect(store.has(live?.id ?? "")).toBe(true);
+    expect(readFileSync(liveSnap, "utf-8")).toBe("# 대기 카드\n");
+    expect(store.has(fresh?.id ?? "")).toBe(true);
+    // 서버를 끝내면 남은 카드의 사본도 모두 지운다.
+    const freshSnap = store.get(fresh?.id ?? "")?.snapshot ?? "";
+    dropAllMemoSnapshotsSync(store);
+    expect(store.size).toBe(0);
+    expect(existsSync(liveSnap)).toBe(false);
+    expect(existsSync(freshSnap)).toBe(false);
   });
 });
 
