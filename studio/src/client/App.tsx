@@ -789,7 +789,6 @@ export function App() {
           {naming ? (
             <form
               className="memo-new"
-              aria-label={naming === "drawing" ? "새 그림" : "새 메모"}
               onSubmit={(e) => {
                 e.preventDefault();
                 void createNewFile();
