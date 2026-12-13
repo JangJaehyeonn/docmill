@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import {
   createDrawing,
   drawingPromptLines,
   drawingTarget,
+  dropMemoSnapshot,
   isDrawingFile,
   isPng,
   memoPathFor,
@@ -59,9 +60,18 @@ describe("drawing helpers", () => {
 
   it("기본 에이전트 명령은 메모 파일 하나에만 쓰기를 허락한다", () => {
     expect(defaultAgentCommand()).not.toContain("Edit(");
+    expect(defaultAgentCommand()).toContain("mcp__docmill__*");
     if (process.platform !== "win32") {
       expect(defaultAgentCommand(["/w/it's.memo.md"])).toContain(`'Edit(//w/it'\\''s.memo.md)'`);
     }
+  });
+
+  it("그림 세션에는 docmill 문서 생성 도구(memo_to_ppt 등)를 허락하지 않는다", () => {
+    const cmd = defaultAgentCommand(["/w/a.memo.md"]);
+    expect(cmd).not.toContain("mcp__docmill");
+    expect(cmd).not.toContain("--mcp-config");
+    expect(cmd).toContain("--allowedTools");
+    expect(cmd).toContain("Edit(//w/a.memo.md)");
   });
 
   it("memo-doc 출력에서 경로나 오류를 읽는다", () => {
@@ -93,7 +103,14 @@ describe("drawing files", () => {
     expect(await pickDrawingMemo(store, root, "a.memo.md", before, "ppt")).toBeNull();
     const made = await pickDrawingMemo(store, root, "a.memo.md", null, "xlsx");
     expect(made).toMatchObject({ memo: "a.memo.md", target: "xlsx", text: "# 제목\n" });
-    expect(store.get(made?.id ?? "")).toEqual({ memo: "a.memo.md", target: "xlsx" });
+    const pending = store.get(made?.id ?? "");
+    expect(pending).toMatchObject({ memo: "a.memo.md", target: "xlsx" });
+    // 확인 시점 내용의 사본을 원래 파일 이름으로 떠 둔다: 뒤에 메모가 바뀌어도 사본은 그대로다.
+    expect(path.basename(pending?.snapshot ?? "")).toBe("a.memo.md");
+    writeFileSync(memo, "# 바뀐 제목\n");
+    expect(readFileSync(pending?.snapshot ?? "", "utf-8")).toBe("# 제목\n");
+    if (pending) await dropMemoSnapshot(pending);
+    expect(existsSync(pending?.snapshot ?? "")).toBe(false);
   });
 });
 
@@ -151,7 +168,7 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
         "#!/bin/sh",
         `echo "$*" >> "${log}"`,
         'if [ "$1" = mask-doc ]; then cat > /dev/null; echo \'{"documents": [], "message": "엑셀로 옮겨 줘", "table": {}}\'; exit 0; fi',
-        `if [ "$1" = memo-doc ]; then mkdir -p "${root}/결과"; echo x > "${root}/결과/스케치.memo.xlsx"; echo '{"path": "${root}/결과/스케치.memo.xlsx"}'; exit 0; fi`,
+        `if [ "$1" = memo-doc ]; then cp "$2" "${bin}/applied.md"; mkdir -p "${root}/결과"; echo x > "${root}/결과/스케치.memo.xlsx"; echo '{"path": "${root}/결과/스케치.memo.xlsx"}'; exit 0; fi`,
         "exit 1",
         "",
       ].join("\n"),
@@ -199,9 +216,15 @@ describe.skipIf(process.platform === "win32")("drawing API", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ id }),
         });
+      // 카드를 띄운 뒤 메모가 바뀌어도 적용은 카드에 보여 준 내용으로 한다.
+      writeFileSync(memo, "영업: 90\n");
       const applied = await decide("apply", card?.id);
       expect(await applied.json()).toEqual({ ok: true, path: "결과/스케치.memo.xlsx" });
-      expect(readFileSync(log, "utf-8")).toContain(`memo-doc ${memo} --kind xlsx --out-dir ${root}/결과`);
+      expect(readFileSync(path.join(bin, "applied.md"), "utf-8")).toBe("영업: 120\n");
+      const call = readFileSync(log, "utf-8").split("\n").find((l) => l.startsWith("memo-doc ")) ?? "";
+      expect(call).toMatch(/\/스케치\.memo\.md --kind xlsx --out-dir /);
+      expect(call).toContain(`--out-dir ${root}/결과`);
+      expect(call).not.toContain(`memo-doc ${memo} `);
       // 한 번 결정한 카드는 다시 쓸 수 없다
       expect((await decide("cancel", card?.id)).status).toBe(404);
     } finally {

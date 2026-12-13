@@ -66,15 +66,20 @@ function shellQuote(value: string, win: boolean): string {
 }
 
 /**
- * 기본 에이전트 명령(claude CLI + docmill MCP 서버). `writable` 을 주면 그 파일 하나에만 쓰기를 허락한다
- * (그림 메모처럼 에이전트가 직접 글을 남겨야 할 때, FR-67).
+ * 기본 에이전트 명령(claude CLI + docmill MCP 서버).
+ * `writable` 을 주면(그림 메모 세션, FR-67) docmill MCP 서버를 붙이지 않고 그 파일들에만 쓰기를 허락한다.
+ * 그래야 사용자가 '읽은 내용 확인' 카드에서 적용하기 전에 에이전트가 memo_to_ppt·memo_to_xlsx 로 문서를 만들 수 없다.
  */
 export function defaultAgentCommand(writable: string[] = []): string {
   const win = process.platform === "win32";
+  const head = "claude -p --output-format stream-json --verbose";
+  if (writable.length > 0) {
+    // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
+    const rules = writable.map((p) => shellQuote(`Edit(/${p.split(path.sep).join("/").replace(/^\/?/, "/")})`, win));
+    return `${head} --allowedTools ${rules.join(" ")}`;
+  }
   const mcp = JSON.stringify({ mcpServers: { docmill: { command: "docmill", args: ["mcp"] } } });
-  // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
-  const extra = writable.map((p) => " " + shellQuote(`Edit(/${p.split(path.sep).join("/").replace(/^\/?/, "/")})`, win));
-  return `claude -p --output-format stream-json --verbose --mcp-config ${shellQuote(mcp, win)} --allowedTools "mcp__docmill__*"${extra.join("")}`;
+  return `${head} --mcp-config ${shellQuote(mcp, win)} --allowedTools "mcp__docmill__*"`;
 }
 
 /** 에이전트 stdin 으로 넘길 프롬프트: 열린 탭 목록·활성 파일(절대 경로)과 사용자 메시지. */

@@ -45,6 +45,7 @@ import {
   createDrawing,
   drawingPromptLines,
   drawingTarget,
+  dropMemoSnapshot,
   isDrawingFile,
   isPng,
   MAX_DRAWING_BYTES,
@@ -457,20 +458,18 @@ async function decideMemo(
   if (!pending) return sendJson(res, 404, { error: "확인을 기다리는 메모가 아닙니다." });
   // 처리 전에 ID 를 가져가 같은 카드의 겹친 결정을 막는다.
   pendingMemos.delete(id);
-  if (action === "cancel") return sendJson(res, 200, { ok: true });
-  const root = await fs.realpath(opts.workspace);
-  let memoAbs: string;
-  try {
-    memoAbs = await resolveMemo(root, pending.memo);
-  } catch (err) {
-    if (err instanceof WorkspaceError) return sendJson(res, 404, { error: err.message });
-    throw err;
+  if (action === "cancel") {
+    await dropMemoSnapshot(pending);
+    return sendJson(res, 200, { ok: true });
   }
-  const made = await runMemoDoc(memoAbs, pending.target, path.join(root, OUTPUT_SUBDIR), root);
+  const root = await fs.realpath(opts.workspace);
+  // 지금 메모 파일이 아니라 카드에 보여 준 내용의 사본으로 만든다 (뒤이은 채팅이 메모를 바꿔도 카드와 같다).
+  const made = await runMemoDoc(pending.snapshot, pending.target, path.join(root, OUTPUT_SUBDIR), root);
   if ("error" in made) {
     pendingMemos.set(id, pending); // nothing was written: allow retry
     return sendJson(res, 502, { error: made.error });
   }
+  await dropMemoSnapshot(pending);
   try {
     const rel = await resolveInWorkspace(root, made.path);
     sendJson(res, 200, { ok: true, path: rel });

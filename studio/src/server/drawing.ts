@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { checkNewName, createNewFile, DRAWING_EXTENSIONS, resolveInWorkspace, WorkspaceError } from "./workspace.js";
 
@@ -76,10 +77,25 @@ export async function memoStamp(abs: string): Promise<string | null> {
   }
 }
 
-/** 확인 카드를 기다리는 그림 메모 (ID → 메모 상대 경로·결과 종류). */
+/** 확인 카드를 기다리는 그림 메모 (ID → 메모 상대 경로·결과 종류·확인 시점 사본). */
 export interface PendingMemo {
   memo: string;
   target: DrawingTarget;
+  /** 카드를 만들 때 떠 둔 메모 사본의 절대 경로 (원래 파일 이름 유지). 적용은 이 사본으로 한다. */
+  snapshot: string;
+}
+
+/** 확인 카드가 보여 준 메모 내용을 ID별 임시 폴더에 원래 파일 이름으로 떠 둔다. */
+async function snapshotMemo(text: string, fileName: string): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "docmill-memo-"));
+  const file = path.join(dir, fileName);
+  await fs.writeFile(file, text, { encoding: "utf-8", flag: "wx" });
+  return file;
+}
+
+/** 적용을 마쳤거나 취소한 카드의 메모 사본을 지운다. */
+export async function dropMemoSnapshot(pending: PendingMemo): Promise<void> {
+  await fs.rm(path.dirname(pending.snapshot), { recursive: true, force: true });
 }
 
 /**
@@ -103,8 +119,9 @@ export async function pickDrawingMemo(
     return null;
   }
   const text = await fs.readFile(path.join(root, ...rel.split("/")), "utf-8");
+  const snapshot = await snapshotMemo(text, path.posix.basename(rel));
   const id = randomUUID();
-  store.set(id, { memo: rel, target });
+  store.set(id, { memo: rel, target, snapshot });
   return { id, memo: rel, target, text: text.slice(0, MEMO_PREVIEW_CHARS) };
 }
 
