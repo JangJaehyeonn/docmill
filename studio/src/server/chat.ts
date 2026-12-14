@@ -23,6 +23,13 @@ export interface ChatRequest {
   extraLines?: string[];
 }
 
+/** 에이전트가 그림에 더할 획 하나 (FR-68). 좌표는 캔버스 픽셀이며 서버가 캔버스 안으로 잘라 둔다. */
+export interface AgentStroke {
+  color: string;
+  width: number;
+  points: [number, number][];
+}
+
 /** 답의 근거 출처 하나 (FR-61 `docmill agent` result 이벤트의 `sources` 항목). */
 export interface ChatSource {
   /** 작업 폴더 기준 원본 경로. */
@@ -42,6 +49,7 @@ export type ChatEvent =
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
   | { type: "memo_preview"; id: string; memo: string; target: "ppt" | "xlsx"; text: string }
+  | { type: "strokes_preview"; drawing: string; width: number; height: number; strokes: AgentStroke[] }
   | { type: "assistant"; text: string }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -74,6 +82,19 @@ export function escapeRulePath(p: string): string {
 }
 
 /**
+ * 그림 세션(FR-67·FR-68)의 권한 인자: 설정 파일의 MCP 서버를 무시하고(`--strict-mcp-config`), `Bash`·모든 MCP 도구를
+ * 거부 규칙으로 막고, `writable` 파일들에만 쓰기(`Edit(//<절대 경로>)`, Write 에도 적용)를 허락한다.
+ * 기본 claude 명령과 사용자가 정한 에이전트 명령(DOCMILL_STUDIO_AGENT_CMD) 뒤에 똑같이 붙인다.
+ */
+export function writeLimitArgs(writable: string[]): string {
+  const win = process.platform === "win32";
+  // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
+  const rules = writable.map((p) => shellQuote(`Edit(/${escapeRulePath(p.split(path.sep).join("/")).replace(/^\/?/, "/")})`, win));
+  const deny = ["Bash", "mcp__*"].map((t) => shellQuote(t, win)).join(" ");
+  return `--strict-mcp-config --disallowedTools ${deny} --allowedTools ${rules.join(" ")}`;
+}
+
+/**
  * 기본 에이전트 명령(claude CLI + docmill MCP 서버).
  * `writable` 을 주면(그림 메모 세션, FR-67) docmill MCP 서버를 붙이지 않고 그 파일들에만 쓰기를 허락한다.
  * `--allowedTools` 는 허용을 더할 뿐이므로, 설정 파일의 MCP 서버는 `--strict-mcp-config` 로 무시하고
@@ -83,12 +104,7 @@ export function escapeRulePath(p: string): string {
 export function defaultAgentCommand(writable: string[] = []): string {
   const win = process.platform === "win32";
   const head = "claude -p --output-format stream-json --verbose";
-  if (writable.length > 0) {
-    // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
-    const rules = writable.map((p) => shellQuote(`Edit(/${escapeRulePath(p.split(path.sep).join("/")).replace(/^\/?/, "/")})`, win));
-    const deny = ["Bash", "mcp__*"].map((t) => shellQuote(t, win)).join(" ");
-    return `${head} --strict-mcp-config --disallowedTools ${deny} --allowedTools ${rules.join(" ")}`;
-  }
+  if (writable.length > 0) return `${head} ${writeLimitArgs(writable)}`;
   const mcp = JSON.stringify({ mcpServers: { docmill: { command: "docmill", args: ["mcp"] } } });
   return `${head} --mcp-config ${shellQuote(mcp, win)} --allowedTools "mcp__docmill__*"`;
 }

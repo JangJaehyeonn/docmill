@@ -31,7 +31,24 @@ export type ChatItem =
       target: "ppt" | "xlsx";
       text: string;
       status: PreviewStatus;
+    }
+  | {
+      /** 에이전트가 남긴 획을 그림 위에 얹어 보이는 '그림 미리보기' 카드 (FR-68). */
+      kind: "strokes";
+      id: number;
+      drawing: string;
+      width: number;
+      height: number;
+      strokes: AgentStroke[];
+      status: PreviewStatus;
     };
+
+/** 에이전트가 그림에 더할 획 하나 (서버가 검사하고 캔버스 안으로 잘라 보낸다, FR-68). */
+export interface AgentStroke {
+  color: string;
+  width: number;
+  points: [number, number][];
+}
 
 /** 미리보기 카드 상태: 결정 대기 / 처리 중 / 적용됨 (취소하면 카드가 사라진다). */
 export type PreviewStatus = "pending" | "working" | "applied";
@@ -43,6 +60,7 @@ export type ChatEvent =
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
   | { type: "memo_preview"; id: string; memo: string; target: "ppt" | "xlsx"; text: string }
+  | { type: "strokes_preview"; drawing: string; width: number; height: number; strokes: AgentStroke[] }
   | { type: "assistant"; text: string }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -173,6 +191,18 @@ export function applyEvent(items: ChatItem[], event: ChatEvent, nextId: number):
       memo: event.memo,
       target: event.target,
       text: event.text,
+      status: "pending",
+    };
+    return [...items, card];
+  }
+  if (event.type === "strokes_preview") {
+    const card: ChatItem = {
+      kind: "strokes",
+      id: nextId,
+      drawing: event.drawing,
+      width: event.width,
+      height: event.height,
+      strokes: event.strokes,
       status: "pending",
     };
     return [...items, card];
@@ -314,6 +344,11 @@ export function setPreviewStatus(
 /** 그림 메모 확인 카드의 상태를 바꾼다. */
 export function setMemoStatus(items: ChatItem[], memoId: string, status: PreviewStatus): ChatItem[] {
   return items.map((it) => (it.kind === "memo" && it.memoId === memoId ? { ...it, status } : it));
+}
+
+/** '그림 미리보기' 카드(채팅 항목 id)의 상태를 바꾼다 (FR-68). */
+export function setStrokesStatus(items: ChatItem[], id: number, status: PreviewStatus): ChatItem[] {
+  return items.map((it) => (it.kind === "strokes" && it.id === id ? { ...it, status } : it));
 }
 
 /** 미리보기를 적용(apply)하거나 취소(cancel)한다. 성공하면 true. */

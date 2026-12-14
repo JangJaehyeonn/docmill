@@ -1,6 +1,6 @@
 /** 그림판(FR-67) 화면 로직: 획 목록·되돌리기·전체 지우기와 서버 요청. 캔버스에 그리는 일은 DrawingEditor 가 한다. */
 
-import type { SaveResult } from "./chat";
+import type { AgentStroke, SaveResult } from "./chat";
 
 /** 그림 파일(.png)인지 확인한다. */
 export function isDrawingPath(path: string): boolean {
@@ -19,8 +19,89 @@ export const PAPER = "#ffffff";
 
 export type Point = [number, number];
 
-/** 그림 위에 한 동작: 펜·지우개 획 하나 또는 전체 지우기. */
-export type DrawOp = { kind: "stroke"; color: string; width: number; points: Point[] } | { kind: "clear" };
+/** 펜·지우개 획 하나. */
+export type StrokeOp = { kind: "stroke"; color: string; width: number; points: Point[] };
+
+/**
+ * 그림 위에 한 동작: 펜·지우개 획 하나, 전체 지우기, 또는 에이전트가 그린 획 묶음(FR-68).
+ * 묶음은 되돌리기 한 번에 통째로 빠진다.
+ */
+export type DrawOp = StrokeOp | { kind: "clear" } | { kind: "group"; strokes: StrokeOp[] };
+
+/** 에이전트가 남긴 획(서버가 검사함)을 되돌리기 한 번에 빠지는 묶음 동작으로 바꾼다. */
+export function agentStrokesOp(strokes: AgentStroke[]): DrawOp {
+  return {
+    kind: "group",
+    strokes: strokes.map((s) => ({ kind: "stroke", color: s.color, width: s.width, points: s.points.map(([x, y]) => [x, y]) })),
+  };
+}
+
+/** 획들을 캔버스에 그린다. 점이 하나뿐인 획은 점으로 찍는다. */
+export function paintStrokes(ctx: CanvasRenderingContext2D, strokes: readonly StrokeOp[]): void {
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  for (const s of strokes) {
+    const [first, ...rest] = s.points;
+    if (!first) continue;
+    ctx.strokeStyle = s.color;
+    ctx.fillStyle = s.color;
+    ctx.lineWidth = s.width;
+    ctx.beginPath();
+    if (rest.length === 0) {
+      ctx.arc(first[0], first[1], s.width / 2, 0, Math.PI * 2);
+      ctx.fill();
+      continue;
+    }
+    ctx.moveTo(first[0], first[1]);
+    for (const p of rest) ctx.lineTo(p[0], p[1]);
+    ctx.stroke();
+  }
+}
+
+/** 열린 그림판이 바깥(채팅의 '그림 미리보기' 카드)에 내주는 손잡이 (FR-68). */
+export interface StrokeTarget {
+  /** 지금 캔버스 위에 획을 얹은 미리보기 이미지(data URL). 캔버스는 바꾸지 않는다. */
+  preview: (strokes: AgentStroke[]) => string | null;
+  /** 획을 그리기 기록에 한 묶음으로 더한다 (저장은 하지 않는다). */
+  apply: (strokes: AgentStroke[]) => boolean;
+}
+
+const strokeTargets = new Map<string, StrokeTarget>();
+
+/** 그림판이 열리면 손잡이를 등록한다. 돌려준 함수로 빼며, 그 사이 다른 편집기가 등록했으면 건드리지 않는다. */
+export function registerStrokeTarget(path: string, target: StrokeTarget): () => void {
+  strokeTargets.set(path, target);
+  return () => {
+    if (strokeTargets.get(path) === target) strokeTargets.delete(path);
+  };
+}
+
+/** 에이전트 획을 열린 그림판에 적용한다. 그림 탭이 열려 있지 않으면 false. */
+export function applyAgentStrokes(path: string, strokes: AgentStroke[]): boolean {
+  return strokeTargets.get(path)?.apply(strokes) ?? false;
+}
+
+/**
+ * '그림 미리보기' 카드 이미지: 그림판이 열려 있으면 지금 그림 위에, 아니면 흰 바탕 위에 획을 얹는다.
+ * 그림판 캔버스 자체는 바꾸지 않는다.
+ */
+export function agentStrokesPreview(path: string, strokes: AgentStroke[], width: number, height: number): string | null {
+  const fromEditor = strokeTargets.get(path)?.preview(strokes);
+  if (fromEditor) return fromEditor;
+  const c = document.createElement("canvas");
+  c.width = width;
+  c.height = height;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(0, 0, width, height);
+  const op = agentStrokesOp(strokes);
+  if (op.kind === "group") paintStrokes(ctx, op.strokes);
+  return c.toDataURL("image/png");
+}
+
+/** 그림 탭이 열려 있지 않아 획을 적용하지 못했을 때 보여 줄 문구. */
+export const STROKES_APPLY_FAILED = "그림 탭을 열어 둔 채로 다시 적용해 주세요.";
 
 /** 도구 상태로 새 획을 시작한다. */
 export function startStroke(tool: "pen" | "eraser", size: PenSize, at: Point): DrawOp {
@@ -41,8 +122,8 @@ export function undo(ops: DrawOp[]): DrawOp[] {
   return ops.slice(0, -1);
 }
 
-/** 그릴 내용: 마지막 전체 지우기 뒤의 획들과, 불러온 원래 그림을 보일지. */
-export function renderPlan(ops: DrawOp[]): { showBase: boolean; strokes: Extract<DrawOp, { kind: "stroke" }>[] } {
+/** 그릴 내용: 마지막 전체 지우기 뒤의 획들(묶음은 풀어서)과, 불러온 원래 그림을 보일지. */
+export function renderPlan(ops: DrawOp[]): { showBase: boolean; strokes: StrokeOp[] } {
   let start = 0;
   for (let i = ops.length - 1; i >= 0; i--) {
     if (ops[i]?.kind === "clear") {
@@ -50,7 +131,7 @@ export function renderPlan(ops: DrawOp[]): { showBase: boolean; strokes: Extract
       break;
     }
   }
-  const strokes = ops.slice(start).filter((o): o is Extract<DrawOp, { kind: "stroke" }> => o.kind === "stroke");
+  const strokes = ops.slice(start).flatMap((o) => (o.kind === "stroke" ? [o] : o.kind === "group" ? o.strokes : []));
   return { showBase: start === 0, strokes };
 }
 

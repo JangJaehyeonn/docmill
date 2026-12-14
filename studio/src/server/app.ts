@@ -18,6 +18,7 @@ import {
   defaultAgentCommand,
   OUTPUT_SUBDIR,
   runAgent,
+  writeLimitArgs,
   type ChatEvent,
   type ChatRequest,
 } from "./chat.js";
@@ -46,6 +47,7 @@ import {
   DRAWING_GENERATION_HEADER,
   DrawingGenerations,
   drawingPromptLines,
+  drawingSize,
   drawingTarget,
   dropAllMemoSnapshotsSync,
   dropMemoSnapshot,
@@ -58,6 +60,9 @@ import {
   pickDrawingMemo,
   runMemoDoc,
   safeOutputDir,
+  strokesPathFor,
+  takeDrawingStrokes,
+  type CanvasSize,
   type PendingMemo,
 } from "./drawing.js";
 
@@ -745,6 +750,11 @@ async function chat(
   const memoAbs = memoRel ? path.join(root, ...memoRel.split("/")) : null;
   const target = drawingTarget(body.message);
   const memoBefore = memoAbs ? await memoStamp(memoAbs) : null;
+  // 그려 달라는 요청은 그림을 바꾸지 않고 `<그림 이름>.strokes.json` 에 획만 남기게 한다 (FR-68).
+  const size = drawing ? await drawingSize(path.join(root, ...drawing.split("/"))) : null;
+  const strokesRel = drawing && size ? strokesPathFor(drawing) : null;
+  const strokesAbs = strokesRel ? path.join(root, ...strokesRel.split("/")) : null;
+  const strokesBefore = strokesAbs ? await memoStamp(strokesAbs) : null;
   // 그림은 글자 문서가 아니므로 가린 문서 내용에 넣지 않는다.
   const docTabs = tabs.filter((t) => !isDrawingFile(t));
   // 개인정보를 가린 문서 내용만 에이전트에 넘긴다. 가리지 못하면 원문을 보내지 않고 멈춘다.
@@ -763,7 +773,15 @@ async function chat(
     active,
     documents: masked.documents.map((d, i) => ({ path: docTabs[i] ?? d.path, text: d.text })),
     settingsLines: settingsLines(await readSettings(root)),
-    extraLines: drawing && memoAbs ? drawingPromptLines(path.join(root, ...drawing.split("/")), memoAbs, target) : [],
+    extraLines:
+      drawing && memoAbs
+        ? drawingPromptLines(
+            path.join(root, ...drawing.split("/")),
+            memoAbs,
+            target,
+            strokesAbs && size ? { abs: strokesAbs, size } : undefined,
+          )
+        : [],
   });
   res.writeHead(200, {
     "content-type": "application/x-ndjson; charset=utf-8",
@@ -839,7 +857,7 @@ async function chat(
   };
   const held: ChatEvent[] = [];
   await runAgent({
-    command: opts.agentCmd || defaultAgentCommand(memoAbs ? [memoAbs] : []),
+    command: agentCommand(opts.agentCmd, [memoAbs, strokesAbs].filter((p): p is string => p !== null)),
     cwd: root,
     prompt,
     signal: abort.signal,
@@ -856,7 +874,34 @@ async function chat(
   await queue;
   for (const e of held) await send(e);
   if (memoRel && memoAbs) await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
+  if (drawing && strokesAbs && size) await sendDrawingStrokes(res, drawing, strokesAbs, strokesBefore, size);
   res.end();
+}
+
+/**
+ * 채팅 에이전트 명령. 그림 세션(`writable` 이 있음)이면 사용자가 정한 명령에도 같은 쓰기 제한 인자를 붙여
+ * 메모·획 파일 밖의 쓰기와 Bash·MCP 도구를 막는다 (FR-67·FR-68).
+ */
+export function agentCommand(custom: string | undefined, writable: string[]): string {
+  if (!custom) return defaultAgentCommand(writable);
+  return writable.length > 0 ? `${custom} ${writeLimitArgs(writable)}` : custom;
+}
+
+/** 에이전트가 획 파일을 새로 남겼으면 검사해 '그림 미리보기' 카드 이벤트나 오류를 보낸다. 획 파일은 지운다 (FR-68). */
+async function sendDrawingStrokes(
+  res: http.ServerResponse,
+  drawing: string,
+  strokesAbs: string,
+  before: string | null,
+  size: CanvasSize,
+): Promise<void> {
+  const checked = await takeDrawingStrokes(strokesAbs, before, size);
+  if (!checked || res.writableEnded) return;
+  const event: ChatEvent =
+    "error" in checked
+      ? { type: "error", message: checked.error }
+      : { type: "strokes_preview", drawing, width: size.width, height: size.height, strokes: checked.strokes };
+  res.write(JSON.stringify(event) + "\n");
 }
 
 /** 에이전트가 그림 메모를 새로 쓰거나 바꿨으면 자리표를 되돌린 뒤 '읽은 내용 확인' 카드를 보낸다. */

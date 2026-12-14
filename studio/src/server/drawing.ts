@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { promises as fs, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { AgentStroke } from "./chat.js";
 import { checkNewName, createNewFile, DRAWING_EXTENSIONS, resolveInWorkspace, WorkspaceError } from "./workspace.js";
 
 /** 그림 저장 요청 본문의 최대 크기 (32MB). */
@@ -61,19 +62,157 @@ export function drawingTarget(message: string): DrawingTarget {
   return /시트|(?<![발대공])표(?!지)/.test(message) ? "xlsx" : "ppt";
 }
 
+/** 에이전트가 그림에 더할 획을 남길 파일: 같은 폴더의 `<그림 이름>.strokes.json` (/ 구분 상대 경로, FR-68). */
+export function strokesPathFor(drawingRel: string): string {
+  const dir = path.posix.dirname(drawingRel);
+  const stem = path.posix.basename(drawingRel, path.posix.extname(drawingRel));
+  const file = `${stem}.strokes.json`;
+  return dir === "." ? file : `${dir}/${file}`;
+}
+
+/** 캔버스 픽셀 크기. */
+export interface CanvasSize {
+  width: number;
+  height: number;
+}
+
+/** PNG 머리(IHDR)에서 그림 크기를 읽는다. PNG 가 아니면 null. */
+export function pngSize(data: Buffer): CanvasSize | null {
+  if (!isPng(data) || data.length < 24 || data.toString("latin1", 12, 16) !== "IHDR") return null;
+  const width = data.readUInt32BE(16);
+  const height = data.readUInt32BE(20);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+/** 작업 폴더의 그림 파일 크기를 읽는다. 읽지 못하면 null. */
+export async function drawingSize(abs: string): Promise<CanvasSize | null> {
+  try {
+    const handle = await fs.open(abs, "r");
+    try {
+      const buf = Buffer.alloc(24);
+      await handle.read(buf, 0, 24, 0);
+      return pngSize(buf);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/** 획 파일 한도 (FR-68). */
+export const MAX_STROKES = 500;
+export const MAX_STROKE_POINTS = 20_000;
+export const MIN_STROKE_WIDTH = 2;
+export const MAX_STROKE_WIDTH = 12;
+/** 이보다 큰 획 파일은 읽지 않고 거부한다. */
+export const MAX_STROKES_FILE_BYTES = 4 * 1024 * 1024;
+
 /** 그림 탭이 활성일 때 에이전트 입력에 붙일 안내 줄. 그림은 에이전트가 읽고 파일은 docmill 도구가 만든다. */
-export function drawingPromptLines(imageAbs: string, memoAbs: string, target: DrawingTarget): string[] {
+export function drawingPromptLines(
+  imageAbs: string,
+  memoAbs: string,
+  target: DrawingTarget,
+  strokes?: { abs: string; size: CanvasSize },
+): string[] {
   const doc = target === "xlsx" ? "엑셀" : "PPT";
-  return [
+  const lines = [
     "",
     `활성 파일은 사용자가 그린 그림(png)입니다: ${imageAbs}`,
-    `그림을 읽어 적힌 글·숫자·항목을 그대로 옮긴 Markdown 메모를 ${memoAbs} 파일에 쓰세요.`,
+    `그림을 문서로 옮겨 달라는 요청이면, 그림을 읽어 적힌 글·숫자·항목을 그대로 옮긴 Markdown 메모를 ${memoAbs} 파일에 쓰세요.`,
     target === "xlsx"
       ? "표는 `| 열 | 열 |` 표나 `이름: 값` 줄로 적으세요."
       : "슬라이드마다 `# 제목` 줄과 `- 항목` 줄로 적으세요.",
     "그림에 없는 숫자는 지어내지 마세요.",
     `${doc} 파일은 직접 만들지 마세요. 사용자가 '읽은 내용 확인' 카드에서 적용하면 studio가 이 메모로 ${doc}를 만듭니다.`,
   ];
+  if (!strokes) return lines;
+  const { width, height } = strokes.size;
+  return [
+    ...lines,
+    "",
+    "그림에 무언가를 그려 달라는 요청(예: '곰 그려 줘', '오른쪽에 화살표 그려 줘')이면, 그림 파일은 바꾸지 말고",
+    `더할 획만 ${strokes.abs} 파일에 JSON으로 쓰세요. 사용자가 '그림 미리보기' 카드에서 적용하면 studio가 그림에 더합니다.`,
+    `캔버스 크기: 가로 ${width}px × 세로 ${height}px. 좌표는 캔버스 픽셀 기준이며 왼쪽 위가 [0, 0]입니다.`,
+    `형식: {"version": 1, "strokes": [{"color": "#rrggbb", "width": 4, "points": [[x, y], [x, y]]}]}`,
+    `- color는 #rrggbb 16진수 색, width는 ${MIN_STROKE_WIDTH}~${MAX_STROKE_WIDTH} 사이 펜 굵기, points는 이어 그릴 점 목록입니다.`,
+    `- 획은 ${MAX_STROKES}개, 점은 모두 합쳐 ${MAX_STROKE_POINTS}개를 넘지 마세요. 낙서·아이콘·도식 수준으로 그리면 됩니다.`,
+  ];
+}
+
+/** 획 파일 검사 결과: 캔버스 안으로 자른 획 목록 또는 거부 이유. */
+export type StrokesCheck = { strokes: AgentStroke[] } | { error: string };
+
+const clamp = (v: number, max: number): number => Math.min(Math.max(v, 0), max);
+
+/**
+ * 획 파일 내용을 검사한다 (FR-68). 형식이 틀리거나 색이 `#rrggbb`가 아니거나 굵기가 범위 밖이거나
+ * 획·점이 한도를 넘으면 거부하고, 캔버스 밖 좌표는 가장자리로 자른다.
+ */
+export function checkStrokes(text: string, size: CanvasSize): StrokesCheck {
+  const bad = (why: string): StrokesCheck => ({ error: `에이전트가 남긴 획 파일을 쓸 수 없어요: ${why}` });
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return bad("JSON 형식이 아니에요.");
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return bad("형식이 맞지 않아요.");
+  const doc = data as { version?: unknown; strokes?: unknown };
+  if (doc.version !== 1) return bad("version은 1이어야 해요.");
+  if (!Array.isArray(doc.strokes)) return bad("strokes 목록이 없어요.");
+  if (doc.strokes.length === 0) return bad("획이 없어요.");
+  if (doc.strokes.length > MAX_STROKES) return bad(`획이 ${MAX_STROKES}개를 넘어요 (${doc.strokes.length}개).`);
+  const out: AgentStroke[] = [];
+  let total = 0;
+  for (const [i, raw] of (doc.strokes as unknown[]).entries()) {
+    const n = i + 1;
+    if (typeof raw !== "object" || raw === null) return bad(`${n}번째 획의 형식이 맞지 않아요.`);
+    const s = raw as { color?: unknown; width?: unknown; points?: unknown };
+    if (typeof s.color !== "string" || !/^#[0-9a-fA-F]{6}$/.test(s.color)) {
+      return bad(`${n}번째 획의 색은 #rrggbb 형식이어야 해요.`);
+    }
+    if (typeof s.width !== "number" || !(s.width >= MIN_STROKE_WIDTH && s.width <= MAX_STROKE_WIDTH)) {
+      return bad(`${n}번째 획의 굵기는 ${MIN_STROKE_WIDTH}~${MAX_STROKE_WIDTH}이어야 해요.`);
+    }
+    if (!Array.isArray(s.points) || s.points.length === 0) return bad(`${n}번째 획에 점이 없어요.`);
+    total += s.points.length;
+    if (total > MAX_STROKE_POINTS) return bad(`점이 모두 ${MAX_STROKE_POINTS}개를 넘어요.`);
+    const points: [number, number][] = [];
+    for (const p of s.points as unknown[]) {
+      if (!Array.isArray(p) || p.length !== 2 || !p.every((v) => typeof v === "number" && Number.isFinite(v))) {
+        return bad(`${n}번째 획의 점은 [x, y] 숫자 쌍이어야 해요.`);
+      }
+      const [x, y] = p as [number, number];
+      points.push([clamp(x, size.width), clamp(y, size.height)]);
+    }
+    out.push({ color: s.color.toLowerCase(), width: s.width, points });
+  }
+  return { strokes: out };
+}
+
+/**
+ * 에이전트가 끝난 뒤 획 파일이 새로 생겼거나 바뀌었으면 읽어 검사하고 지운다 (FR-68).
+ * 그대로이거나 일반 파일이 아니면(심볼릭 링크 등) null. 검사에 실패해도 파일은 지운다.
+ */
+export async function takeDrawingStrokes(
+  abs: string,
+  before: string | null,
+  size: CanvasSize,
+): Promise<StrokesCheck | null> {
+  const after = await memoStamp(abs);
+  if (after === null || after === before) return null;
+  try {
+    const info = await fs.lstat(abs);
+    if (info.size > MAX_STROKES_FILE_BYTES) {
+      return { error: "에이전트가 남긴 획 파일을 쓸 수 없어요: 파일이 너무 커요." };
+    }
+    return checkStrokes(await fs.readFile(abs, "utf-8"), size);
+  } catch {
+    return { error: "에이전트가 남긴 획 파일을 읽지 못했어요." };
+  } finally {
+    await fs.rm(abs, { force: true });
+  }
 }
 
 /** 메모 파일의 현재 상태 (내용 해시·수정 시각). 없으면 null. */

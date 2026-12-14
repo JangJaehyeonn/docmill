@@ -10,6 +10,7 @@ import {
   sendChat,
   setMemoStatus,
   setPreviewStatus,
+  setStrokesStatus,
   sourceRef,
   type ChatEvent,
   type ChatItem,
@@ -20,8 +21,27 @@ import {
   TRANSLATE_SAVE_FAILED,
   type VersionComparison,
 } from "./chat";
-import { decideDrawingMemo, DRAWING_SAVE_FAILED, saveDrawingBeforeChat, targetLabel } from "./drawing";
+import {
+  agentStrokesPreview,
+  applyAgentStrokes,
+  decideDrawingMemo,
+  DRAWING_SAVE_FAILED,
+  saveDrawingBeforeChat,
+  STROKES_APPLY_FAILED,
+  targetLabel,
+} from "./drawing";
 import type { SentenceRef } from "./sentences";
+
+/** '그림 미리보기' 카드 이미지: 카드가 처음 보일 때의 그림 위에 에이전트 획을 얹은 사본 (캔버스는 그대로). */
+function StrokesPreviewImage(props: { item: Extract<ChatItem, { kind: "strokes" }> }) {
+  const { drawing, strokes, width, height } = props.item;
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    setUrl(agentStrokesPreview(drawing, strokes, width, height));
+  }, [drawing, strokes, width, height]);
+  if (!url) return null;
+  return <img className="strokes-preview" src={url} alt={`${drawing} 그림 미리보기`} />;
+}
 
 /** 버전 비교 결과(종류·위치·이전 값·새 값)를 표로 보여준다. */
 function ComparisonTable(props: { comparison: VersionComparison }) {
@@ -129,6 +149,21 @@ export function ChatPanel(props: {
         : setMemoStatus(s, memoId, "applied"),
     );
     if (action === "apply" && result.path) pathsRef.current([result.path]);
+  };
+
+  // '그림 미리보기' 카드 (FR-68): 적용하면 열린 그림판의 그리기 기록에 한 묶음으로 더하고(저장은 사용자가 한다),
+  // 취소하면 카드만 지운다. 획 파일은 서버가 이미 지웠다.
+  const decideStrokes = (action: "apply" | "cancel", it: Extract<ChatItem, { kind: "strokes" }>): void => {
+    if (action === "cancel") {
+      setItems((s) => s.filter((x) => !(x.kind === "strokes" && x.id === it.id)));
+      return;
+    }
+    if (!applyAgentStrokes(it.drawing, it.strokes)) {
+      setError(STROKES_APPLY_FAILED);
+      return;
+    }
+    setError(null);
+    setItems((s) => setStrokesStatus(s, it.id, "applied"));
   };
 
   // 채팅 요청(보내기·제안·번역하기·점검)이 겹치지 않게 동기적으로 잡는 실행 가드.
@@ -314,6 +349,25 @@ export function ChatPanel(props: {
                     disabled={it.status === "working"}
                     onClick={() => void decideMemo("cancel", it.memoId)}
                   >
+                    취소
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : it.kind === "strokes" ? (
+            <div key={it.id} data-role="preview-card" className="tool-card">
+              <strong>그림 미리보기</strong>
+              <p className="hint">
+                에이전트가 {it.drawing}에 그릴 획 {it.strokes.length}개예요. 적용하면 그림에 더해지고, 되돌리기 한 번에 모두 빠져요.
+              </p>
+              <StrokesPreviewImage item={it} />
+              {it.status === "applied" && <p className="hint">그림에 더했어요. 저장을 눌러야 파일에 남아요.</p>}
+              {(it.status === "pending" || it.status === "working") && (
+                <div>
+                  <button type="button" disabled={it.status === "working"} onClick={() => decideStrokes("apply", it)}>
+                    적용
+                  </button>
+                  <button type="button" disabled={it.status === "working"} onClick={() => decideStrokes("cancel", it)}>
                     취소
                   </button>
                 </div>

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  agentStrokesOp,
   canvasPoint,
+  paintStrokes,
+  registerStrokeTarget,
   extendStroke,
   claimDrawingDraft,
   discardDrawingDraft,
@@ -59,25 +62,7 @@ export function DrawingEditor({ path, register }: Props) {
     ctx.fillStyle = PAPER;
     ctx.fillRect(0, 0, c.width, c.height);
     if (plan.showBase && base.current) ctx.drawImage(base.current, 0, 0);
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    for (const s of plan.strokes) {
-      const [first, ...rest] = s.points;
-      if (!first) continue;
-      ctx.strokeStyle = s.color;
-      ctx.fillStyle = s.color;
-      ctx.lineWidth = s.width;
-      if (rest.length === 0) {
-        ctx.beginPath();
-        ctx.arc(first[0], first[1], s.width / 2, 0, Math.PI * 2);
-        ctx.fill();
-        continue;
-      }
-      ctx.beginPath();
-      ctx.moveTo(first[0], first[1]);
-      for (const p of rest) ctx.lineTo(p[0], p[1]);
-      ctx.stroke();
-    }
+    paintStrokes(ctx, plan.strokes);
   }, []);
 
   // 탭을 옮겨도 이어서 그릴 수 있게 지금 상태를 경로별 초안으로 남긴다.
@@ -210,6 +195,32 @@ export function DrawingEditor({ path, register }: Props) {
     register(path, flush);
     return () => register(path, null);
   }, [path, flush, register]);
+
+  // 채팅의 '그림 미리보기' 카드(FR-68)가 미리보기 이미지를 만들고 적용할 수 있게 손잡이를 내준다.
+  const updateRef = useRef(update);
+  updateRef.current = update;
+  useEffect(() => {
+    return registerStrokeTarget(path, {
+      preview: (strokes) => {
+        const c = canvas.current;
+        if (!c) return null;
+        const copy = document.createElement("canvas");
+        copy.width = c.width;
+        copy.height = c.height;
+        const ctx = copy.getContext("2d");
+        if (!ctx) return null;
+        ctx.drawImage(c, 0, 0);
+        const op = agentStrokesOp(strokes);
+        if (op.kind === "group") paintStrokes(ctx, op.strokes);
+        return copy.toDataURL("image/png");
+      },
+      apply: (strokes) => {
+        if (!canvas.current || !base.current) return false;
+        updateRef.current([...ops.current, agentStrokesOp(strokes)]);
+        return true;
+      },
+    });
+  }, [path]);
 
   const pointAt = (e: React.PointerEvent<HTMLCanvasElement>): [number, number] => {
     const c = e.currentTarget;
