@@ -382,3 +382,24 @@ export class DrawingGenerations {
     return !this.gens.has(rel) || requested === this.current(rel);
   }
 }
+
+const pathLocks = new Map<string, Promise<void>>();
+
+/**
+ * 같은 경로(획 파일)를 쓰는 작업을 차례로 실행하게 잠근다. 돌려받은 함수를 부르면 잠금이 풀린다 (FR-68).
+ * 같은 그림의 두 채팅이 한 획 파일을 덮어쓰거나 서로의 획을 가져가지 않게 한다.
+ */
+export async function lockPath(key: string): Promise<() => void> {
+  const prev = pathLocks.get(key) ?? Promise.resolve();
+  let release: () => void = () => undefined;
+  const mine = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prev.then(() => mine);
+  pathLocks.set(key, tail);
+  await prev;
+  return () => {
+    release();
+    if (pathLocks.get(key) === tail) pathLocks.delete(key);
+  };
+}

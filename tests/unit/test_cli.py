@@ -86,3 +86,18 @@ def test_mcp_default_runs_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _capture_run(monkeypatch)
     assert runner.invoke(app, ["mcp"]).exit_code == 0
     assert calls == [((), {})]
+
+
+def test_agent_accepts_studio_write_limit_args(monkeypatch: pytest.MonkeyPatch) -> None:
+    import docmill.agent
+
+    seen: list[str] = []
+    monkeypatch.setattr(docmill.agent, "run_agent", lambda prompt, emit, ws: seen.append(prompt))
+    args = ["agent", "--strict-mcp-config", "--disallowedTools", "Bash", "mcp__*"]
+    result = runner.invoke(app, [*args, "--allowedTools", "Write", "질문"])
+    assert result.exit_code == 0, result.output
+    assert seen == ["질문"]
+
+
+def test_agent_rejects_unknown_option() -> None:
+    assert runner.invoke(app, ["agent", "--nope", "질문"]).exit_code == 2

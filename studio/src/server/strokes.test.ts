@@ -8,6 +8,7 @@ import {
   checkStrokes,
   drawingPromptLines,
   drawingSize,
+  lockPath,
   MAX_STROKE_POINTS,
   memoStamp,
   pngSize,
@@ -106,5 +107,24 @@ describe("strokes file (FR-68)", () => {
     expect(agentCommand("fake-agent", [])).toBe("fake-agent");
     expect(agentCommand(undefined, writable)).toBe(defaultAgentCommand(writable));
     expect(agentCommand(undefined, [])).toBe(defaultAgentCommand());
+  });
+
+  it("같은 획 파일 경로의 두 요청은 차례로 실행되어 각자 자기 획 미리보기를 받는다", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "strokes-lock-")));
+    const file = path.join(dir, "a.strokes.json");
+    const request = async (color: string): Promise<string | null> => {
+      const unlock = await lockPath(file);
+      try {
+        const before = await memoStamp(file);
+        await new Promise((r) => setTimeout(r, 20));
+        writeFileSync(file, doc([{ color, width: 4, points: [[1, 1]] }]));
+        await new Promise((r) => setTimeout(r, 20));
+        const got = await takeDrawingStrokes(file, before, SIZE);
+        return got && "strokes" in got ? (got.strokes[0]?.color ?? null) : null;
+      } finally {
+        unlock();
+      }
+    };
+    expect(await Promise.all([request("#ff0000"), request("#0000ff")])).toEqual(["#ff0000", "#0000ff"]);
   });
 });
