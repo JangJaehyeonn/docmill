@@ -48,6 +48,8 @@ export function DrawingEditor({ path, register }: Props) {
   const [stale, setStale] = useState(false);
   // 다시 불러오기를 누를 때마다 올라, 그림 읽기를 처음부터 다시 한다.
   const [reloadKey, setReloadKey] = useState(0);
+  // 그림 읽기가 실패했는지. 실패하면 같은 편집기에서 다시 불러오기를 할 수 있게 버튼을 보인다.
+  const [loadFailed, setLoadFailed] = useState(false);
 
   const redraw = useCallback(() => {
     const c = canvas.current;
@@ -135,7 +137,9 @@ export function DrawingEditor({ path, register }: Props) {
         setLoaded(true);
       })
       .catch(() => {
-        if (!stopped) setMessage("그림을 불러오지 못했어요.");
+        if (stopped) return;
+        setMessage("그림을 불러오지 못했어요.");
+        setLoadFailed(true);
       });
     return () => {
       stopped = true;
@@ -162,8 +166,10 @@ export function DrawingEditor({ path, register }: Props) {
         if (!c || !base.current) return false;
         const at = version.current;
         const mine = epoch.current;
+        // 세대는 픽셀을 뜨기 전에 고정한다. 인코딩 중 다시 불러오기로 세대가 바뀌어도 옛 픽셀은 옛 세대로 보내져 409로 거부된다.
+        const gen = generation.current;
         const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-        const status = png === null ? "failed" : await saveDrawingStatus(path, png, generation.current);
+        const status = png === null ? "failed" : await saveDrawingStatus(path, png, gen);
         const ok = status === "saved";
         if (ok) {
           savedVersion.current = Math.max(savedVersion.current, at);
@@ -191,6 +197,7 @@ export function DrawingEditor({ path, register }: Props) {
     ops.current = [];
     setCount(0);
     setStale(false);
+    setLoadFailed(false);
     setMessage(null);
     setLoaded(false);
     setReloadKey((k) => k + 1);
@@ -237,6 +244,11 @@ export function DrawingEditor({ path, register }: Props) {
         {stale && (
           <button type="button" onClick={reload}>
             지금 그림 다시 불러오기 (그린 내용 버림)
+          </button>
+        )}
+        {loadFailed && (
+          <button type="button" onClick={reload}>
+            다시 불러오기
           </button>
         )}
       </div>
