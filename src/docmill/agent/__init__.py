@@ -139,7 +139,9 @@ def _record(trace: Trace, status: str, ms: int) -> None:
         logger.exception("에이전트 실행 로그 기록 실패")
 
 
-def run_agent(prompt: str, emit: Emit, workspace: str | None = None) -> None:
+def run_agent(
+    prompt: str, emit: Emit, workspace: str | None = None, restricted: bool = False
+) -> None:
     """질문 하나에 답하고 이벤트를 `emit`으로 하나씩 보낸다. 예외는 밖으로 내지 않는다."""
     trace = Trace(runlog.new_run_id())
     session = trace.run_id
@@ -160,7 +162,9 @@ def run_agent(prompt: str, emit: Emit, workspace: str | None = None) -> None:
         status = "error"
     else:
         try:
-            state = run_graph(question, prompt, resolve_workspace(prompt, workspace), trace)
+            state = run_graph(
+                question, prompt, resolve_workspace(prompt, workspace), trace, restricted
+            )
             events = answer_events(state, session, int((time.perf_counter() - start) * 1000))
         except (llm.LLMError, SearchError) as exc:
             status = "error"

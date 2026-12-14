@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -87,6 +87,20 @@ describe("strokes file (FR-68)", () => {
     const bad = await takeDrawingStrokes(file, null, SIZE);
     expect(bad && "error" in bad).toBe(true);
     expect(existsSync(file)).toBe(false);
+  });
+
+  it("지우지 못한 획 파일은 오류로 알린다", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "studio-strokes-")));
+    const file = path.join(dir, "a.strokes.json");
+    writeFileSync(file, doc([{ color: "#000000", width: 4, points: [[1, 1]] }]));
+    chmodSync(dir, 0o555);
+    try {
+      const got = await takeDrawingStrokes(file, null, SIZE);
+      // root 로 도는 환경에서는 지워지므로, 지우지 못했을 때만 오류여야 한다.
+      if (existsSync(file)) expect(got && "error" in got).toBe(true);
+    } finally {
+      chmodSync(dir, 0o755);
+    }
   });
 
   it("에이전트 입력에 캔버스 크기와 획 파일 형식을 알린다", () => {

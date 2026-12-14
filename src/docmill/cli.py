@@ -59,7 +59,7 @@ def suggest(path: str = typer.Argument(..., help="제안을 받을 문서 경로
 
 _LIMIT_FLAG = "--strict-mcp-config"
 _LIMIT_LISTS = ("--disallowedTools", "--allowedTools")
-_TOOL_RULE = re.compile(r"^[A-Za-z][\w*]*(\(.*\))?$")
+_TOOL_RULE = re.compile(r"^(mcp__[\w*]*|[A-Z]\w*)(\(.*\))?$")
 
 
 def split_limit_args(tokens: list[str]) -> tuple[str, dict[str, list[str]]]:
@@ -106,14 +106,21 @@ def agent_command(
 
     studio 채팅에 `DOCMILL_STUDIO_AGENT_CMD="docmill agent"`로 붙여 쓴다.
     그림 세션에서 studio가 붙이는 쓰기 제한 인자(`--strict-mcp-config`, `--disallowedTools ...`,
-    `--allowedTools ...`)도 받는다. docmill agent는 파일 쓰기·Bash·MCP 도구를 쓰지 않으므로
-    제한을 어기지 않고 그대로 실행된다 (FR-68).
+    `--allowedTools ...`)도 받는다.
+    제한이 있으면 문서 작성 도구를 건너뛰고 읽기 질문에만 답한다 (FR-68).
     """
     import sys
 
     from docmill.agent import json_line, run_agent
 
-    question, _limits = split_limit_args(list(args or []))
+    tokens = list(args or [])
+    tail: list[str] = []
+    if "--" in sys.argv[1:]:  # Click은 `--`를 지우므로 argv에서 경계를 찾는다
+        rest = sys.argv[sys.argv.index("--") + 1 :]
+        if rest and tokens[-len(rest) :] == rest:
+            tail, tokens = rest, tokens[: len(tokens) - len(rest)]
+    question, limits = split_limit_args(tokens)
+    question = " ".join([w for w in (question, *tail) if w])
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -123,7 +130,7 @@ def agent_command(
         sys.stdout.flush()
 
     prompt = question or sys.stdin.read()
-    run_agent(prompt, emit, workspace or None)
+    run_agent(prompt, emit, workspace or None, restricted=any(limits.values()))
 
 
 @app.command("similar")

@@ -749,16 +749,27 @@ async function chat(
   const drawing = active && isDrawingFile(active) ? active : null;
   const memoRel = drawing ? memoPathFor(drawing) : null;
   // 같은 그림의 채팅은 획 파일을 처리하고 지울 때까지 차례로 실행한다 (FR-68).
+  // 잠금을 기다리는 동안 연결이 끊긴 요청은 에이전트를 시작하지 않는다.
+  const abort = new AbortController();
+  res.on("close", () => abort.abort());
   const unlock = drawing ? await lockPath(path.join(root, ...strokesPathFor(drawing).split("/"))) : null;
   try {
+    if (abort.signal.aborted) return;
     const memoAbs = memoRel ? path.join(root, ...memoRel.split("/")) : null;
     const target = drawingTarget(body.message);
     const memoBefore = memoAbs ? await memoStamp(memoAbs) : null;
     // 그려 달라는 요청은 그림을 바꾸지 않고 `<그림 이름>.strokes.json` 에 획만 남기게 한다 (FR-68).
+    const generation = drawing ? drawingGenerations.current(drawing) : "0";
     const size = drawing ? await drawingSize(path.join(root, ...drawing.split("/"))) : null;
     const strokesRel = drawing && size ? strokesPathFor(drawing) : null;
     const strokesAbs = strokesRel ? path.join(root, ...strokesRel.split("/")) : null;
     const strokesBefore = strokesAbs ? await memoStamp(strokesAbs) : null;
+    // 사용자 파일이 이미 그 경로에 있으면 에이전트가 덮어쓰지 못하게 요청을 멈추고 안내한다.
+    if (strokesAbs && (await fs.lstat(strokesAbs).then(() => true, () => false))) {
+      return sendJson(res, 409, {
+        error: `이미 ${strokesRel} 파일이 있어 그림을 그릴 수 없어요. 파일 이름을 바꾸거나 옮긴 뒤 다시 시도해 주세요.`,
+      });
+    }
     // 그림은 글자 문서가 아니므로 가린 문서 내용에 넣지 않는다.
     const docTabs = tabs.filter((t) => !isDrawingFile(t));
     // 개인정보를 가린 문서 내용만 에이전트에 넘긴다. 가리지 못하면 원문을 보내지 않고 멈춘다.
@@ -791,8 +802,6 @@ async function chat(
       "content-type": "application/x-ndjson; charset=utf-8",
       "cache-control": "no-store",
     });
-    const abort = new AbortController();
-    res.on("close", () => abort.abort());
     // 경로 확인이 비동기라 순서가 뒤바뀌지 않도록 이벤트를 한 줄로 이어서 보낸다.
     let queue: Promise<void> = Promise.resolve();
     const send = async (e: ChatEvent): Promise<void> => {
@@ -860,6 +869,7 @@ async function chat(
       if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
     };
     const held: ChatEvent[] = [];
+    if (abort.signal.aborted) return;
     await runAgent({
       command: agentCommand(opts.agentCmd, [memoAbs, strokesAbs].filter((p): p is string => p !== null)),
       cwd: root,
@@ -877,8 +887,20 @@ async function chat(
     });
     await queue;
     for (const e of held) await send(e);
-    if (memoRel && memoAbs) await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
-    if (drawing && strokesAbs && size) await sendDrawingStrokes(res, drawing, strokesAbs, strokesBefore, size);
+    // 메모 후처리가 실패해도 획 파일은 검사하고 지운다.
+    if (memoRel && memoAbs) {
+      try {
+        await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
+      } catch {
+        if (!res.writableEnded) {
+          res.write(JSON.stringify({ type: "error", message: `그림 메모를 처리하지 못했어요: ${memoRel}` }) + "\n");
+        }
+      }
+    }
+    if (drawing && strokesAbs && size) {
+      const same = drawingGenerations.current(drawing) === generation;
+      await sendDrawingStrokes(res, drawing, strokesAbs, strokesBefore, size, same);
+    }
     res.end();
   } finally {
     unlock?.();
@@ -901,11 +923,13 @@ async function sendDrawingStrokes(
   strokesAbs: string,
   before: string | null,
   size: CanvasSize,
+  sameDrawing: boolean,
 ): Promise<void> {
   const checked = await takeDrawingStrokes(strokesAbs, before, size);
   if (!checked || res.writableEnded) return;
-  const event: ChatEvent =
-    "error" in checked
+  const event: ChatEvent = !sameDrawing
+    ? { type: "error", message: "채팅 중에 그림이 바뀌어 획을 적용하지 않았어요." }
+    : "error" in checked
       ? { type: "error", message: checked.error }
       : { type: "strokes_preview", drawing, width: size.width, height: size.height, strokes: checked.strokes };
   res.write(JSON.stringify(event) + "\n");

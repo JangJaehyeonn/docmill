@@ -50,6 +50,7 @@ class AgentState(TypedDict, total=False):
     prompt: str
     workspace: str
     intent: str
+    restricted: bool
     indexed: bool
     evidence: list[dict[str, Any]]
     search_note: str
@@ -336,6 +337,8 @@ def task(state: AgentState) -> dict[str, Any]:
 
 
 def _after_classify(state: AgentState) -> str:
+    if state.get("restricted"):
+        return "search"  # 쓰기 제한 세션에서는 문서 작성 도구를 부르지 않는다 (FR-68)
     return "task" if state.get("intent") == "task" else "search"
 
 
@@ -375,11 +378,16 @@ def build_graph(trace: Trace) -> Any:
     return graph.compile()
 
 
-def run_graph(question: str, prompt: str, workspace: str, trace: Trace) -> AgentState:
+def run_graph(
+    question: str, prompt: str, workspace: str, trace: Trace, restricted: bool = False
+) -> AgentState:
     """그래프를 끝까지 돌려 마지막 상태를 돌려준다.
 
+    `restricted`이면 문서 작성 도구(task)를 건너뛰고 읽기 질문만 답한다.
     LLM 실패는 `llm.LLMError`, 색인·검색 실패는 `SearchError`로 올라온다.
     """
     initial: AgentState = {"question": question, "prompt": prompt, "workspace": workspace}
+    if restricted:
+        initial["restricted"] = True
     final = build_graph(trace).invoke(initial)
     return cast(AgentState, final)

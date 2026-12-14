@@ -200,19 +200,32 @@ export async function takeDrawingStrokes(
   before: string | null,
   size: CanvasSize,
 ): Promise<StrokesCheck | null> {
-  const after = await memoStamp(abs);
-  if (after === null || after === before) return null;
+  let info;
   try {
-    const info = await fs.lstat(abs);
-    if (info.size > MAX_STROKES_FILE_BYTES) {
-      return { error: "에이전트가 남긴 획 파일을 쓸 수 없어요: 파일이 너무 커요." };
-    }
-    return checkStrokes(await fs.readFile(abs, "utf-8"), size);
+    info = await fs.lstat(abs);
   } catch {
-    return { error: "에이전트가 남긴 획 파일을 읽지 못했어요." };
-  } finally {
-    await fs.rm(abs, { force: true });
+    return null; // 파일이 없다
   }
+  if (!info.isFile()) return null;
+  let result: StrokesCheck | null;
+  try {
+    if (info.size > MAX_STROKES_FILE_BYTES) {
+      result = { error: "에이전트가 남긴 획 파일을 쓸 수 없어요: 파일이 너무 커요." };
+    } else {
+      const raw = await fs.readFile(abs);
+      const hash = createHash("sha256").update(raw).digest("hex");
+      if (`${hash}:${info.mtimeMs}:${info.size}` === before) return null;
+      result = checkStrokes(raw.toString("utf-8"), size);
+    }
+  } catch {
+    result = { error: "에이전트가 남긴 획 파일을 읽지 못했어요." };
+  }
+  try {
+    await fs.rm(abs, { force: true });
+  } catch {
+    return { error: "에이전트가 남긴 획 파일을 지우지 못했어요. 파일을 직접 지워 주세요." };
+  }
+  return result;
 }
 
 /** 메모 파일의 현재 상태 (내용 해시·수정 시각). 없으면 null. */
