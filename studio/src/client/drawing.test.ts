@@ -16,6 +16,7 @@ import {
   renderPlan,
   requestNewDrawing,
   saveDrawing,
+  saveDrawingStatus,
   saveDrawingBeforeChat,
   setDrawingDraft,
   startStroke,
@@ -196,5 +197,17 @@ describe("drawing drafts", () => {
     setDrawingDraft("h.png", c, { base, ops: [], version: 0, savedVersion: 0, epoch: c });
     markDrawingSaved("h.png", a, 5);
     expect(getDrawingDraft("h.png")).toMatchObject({ ops: [], savedVersion: 0, epoch: c });
+  });
+});
+
+describe("saveDrawingStatus", () => {
+  it("409 세대 충돌을 일반 실패와 구분한다", async () => {
+    const ok = vi.fn(async () => new Response(null, { status: 204 }));
+    const conflict = vi.fn(async () => new Response("stale", { status: 409 }));
+    const broken = vi.fn(async () => new Response("x", { status: 500 }));
+    const blob = new Blob(["x"]);
+    expect(await saveDrawingStatus("a.png", blob, "1", ok as unknown as typeof fetch)).toBe("saved");
+    expect(await saveDrawingStatus("a.png", blob, "1", conflict as unknown as typeof fetch)).toBe("conflict");
+    expect(await saveDrawingStatus("a.png", blob, "1", broken as unknown as typeof fetch)).toBe("failed");
   });
 });

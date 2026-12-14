@@ -3,13 +3,14 @@ import {
   canvasPoint,
   extendStroke,
   claimDrawingDraft,
+  discardDrawingDraft,
   DRAWING_GENERATION_HEADER,
   getDrawingDraft,
   markDrawingSaved,
   PAPER,
   queueDrawingSave,
   renderPlan,
-  saveDrawing,
+  saveDrawingStatus,
   setDrawingDraft,
   startStroke,
   undo,
@@ -43,6 +44,10 @@ export function DrawingEditor({ path, register }: Props) {
   const [count, setCount] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [dims, setDims] = useState({ width: 960, height: 600 });
+  // 다른 곳에서 같은 그림이 바뀌어 저장이 거부됐는지(409). 사용자가 다시 불러오기를 고를 때까지 초안은 남긴다.
+  const [stale, setStale] = useState(false);
+  // 다시 불러오기를 누를 때마다 올라, 그림 읽기를 처음부터 다시 한다.
+  const [reloadKey, setReloadKey] = useState(0);
 
   const redraw = useCallback(() => {
     const c = canvas.current;
@@ -135,7 +140,7 @@ export function DrawingEditor({ path, register }: Props) {
     return () => {
       stopped = true;
     };
-  }, [path, redraw]);
+  }, [path, redraw, reloadKey]);
 
   // 캔버스가 화면에 붙거나 크기가 바뀌면(내용이 지워진다) 그리기 전에 다시 그린다.
   useLayoutEffect(() => {
@@ -158,18 +163,38 @@ export function DrawingEditor({ path, register }: Props) {
         const at = version.current;
         const mine = epoch.current;
         const png = await new Promise<Blob | null>((r) => c.toBlob(r, "image/png"));
-        const ok = png !== null && (await saveDrawing(path, png, generation.current));
+        const status = png === null ? "failed" : await saveDrawingStatus(path, png, generation.current);
+        const ok = status === "saved";
         if (ok) {
           savedVersion.current = Math.max(savedVersion.current, at);
           // 초안의 획 목록은 소유한 편집기만 바꾸고, 저장 번호는 이 스냅샷 기준으로만 올린다.
           markDrawingSaved(path, mine, at);
         }
         remember();
-        setMessage(ok ? "저장했어요." : "저장하지 못했어요. 다시 시도해 주세요.");
+        setStale(status === "conflict");
+        setMessage(
+          ok
+            ? "저장했어요."
+            : status === "conflict"
+              ? "다른 곳에서 이 그림이 바뀌어 저장하지 못했어요."
+              : "저장하지 못했어요. 다시 시도해 주세요.",
+        );
         return ok;
       }),
     [path, remember],
   );
+
+  // 세대 충돌 뒤 사용자가 고르면, 저장하지 않은 초안을 버리고 지금 디스크의 그림을 다시 읽는다.
+  const reload = (): void => {
+    discardDrawingDraft(path);
+    base.current = null;
+    ops.current = [];
+    setCount(0);
+    setStale(false);
+    setMessage(null);
+    setLoaded(false);
+    setReloadKey((k) => k + 1);
+  };
 
   // 바깥(채팅 전 저장)에서는 저장하지 않은 획이 있을 때만 저장한다.
   const flush = useCallback(() => save(true), [save]);
@@ -209,6 +234,11 @@ export function DrawingEditor({ path, register }: Props) {
           저장
         </button>
         {message && <span className="hint">{message}</span>}
+        {stale && (
+          <button type="button" onClick={reload}>
+            지금 그림 다시 불러오기 (그린 내용 버림)
+          </button>
+        )}
       </div>
       {!loaded && !message && <p className="hint">그림을 불러오는 중…</p>}
       {loaded && (

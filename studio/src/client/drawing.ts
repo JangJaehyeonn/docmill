@@ -199,6 +199,19 @@ export async function saveDrawing(
   generation?: string,
   fetchFn: typeof fetch = fetch,
 ): Promise<boolean> {
+  return (await saveDrawingStatus(path, png, generation, fetchFn)) === "saved";
+}
+
+/** 그림 저장 결과: 저장됨, 파일 세대 충돌(다른 곳에서 그림이 바뀜, 409), 그 밖의 실패. */
+export type DrawingSaveStatus = "saved" | "conflict" | "failed";
+
+/** 그림을 PNG 로 저장하고, 세대 충돌(409)을 일반 실패와 구분해 돌려준다. */
+export async function saveDrawingStatus(
+  path: string,
+  png: Blob,
+  generation?: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<DrawingSaveStatus> {
   const headers: Record<string, string> = { "content-type": "image/png" };
   if (generation !== undefined) headers[DRAWING_GENERATION_HEADER] = generation;
   try {
@@ -207,9 +220,10 @@ export async function saveDrawing(
       headers,
       body: png,
     });
-    return res.ok;
+    if (res.ok) return "saved";
+    return res.status === 409 ? "conflict" : "failed";
   } catch {
-    return false;
+    return "failed";
   }
 }
 
