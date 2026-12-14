@@ -19,6 +19,8 @@ export interface ChatRequest {
   documents?: { path: string; text: string }[];
   /** 사용자 설정(부서·결재 라인 등)을 옮긴 줄. 에이전트 입력에 그대로 들어간다. */
   settingsLines?: string[];
+  /** 활성 파일 종류에 따라 붙이는 안내 줄 (예: 그림 탭의 메모 안내, FR-67). */
+  extraLines?: string[];
 }
 
 /** 답의 근거 출처 하나 (FR-61 `docmill agent` result 이벤트의 `sources` 항목). */
@@ -39,6 +41,7 @@ export type ChatEvent =
   | { type: "sources"; sources: ChatSource[] }
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
+  | { type: "memo_preview"; id: string; memo: string; target: "ppt" | "xlsx"; text: string }
   | { type: "assistant"; text: string }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -57,11 +60,37 @@ export function agentEnv(base: NodeJS.ProcessEnv, workspace?: string): NodeJS.Pr
   return env;
 }
 
-/** 기본 에이전트 명령(claude CLI + docmill MCP 서버). */
-export function defaultAgentCommand(): string {
+/** 셸 인자 하나로 감싼다 (Windows 는 큰따옴표, 그 밖은 작은따옴표). */
+function shellQuote(value: string, win: boolean): string {
+  return win ? `"${value.replace(/"/g, '\\"')}"` : `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Claude Code 권한 규칙의 경로는 gitignore 식 패턴이라 `*`·`?`·`[`·`]`·`\\` 가 특수 문자다.
+ * 파일 이름 그대로 맞도록 앞에 `\\` 를 붙여 이스케이프한다.
+ */
+export function escapeRulePath(p: string): string {
+  return p.replace(/[\\*?[\]]/g, "\\$&");
+}
+
+/**
+ * 기본 에이전트 명령(claude CLI + docmill MCP 서버).
+ * `writable` 을 주면(그림 메모 세션, FR-67) docmill MCP 서버를 붙이지 않고 그 파일들에만 쓰기를 허락한다.
+ * `--allowedTools` 는 허용을 더할 뿐이므로, 설정 파일의 MCP 서버는 `--strict-mcp-config` 로 무시하고
+ * `Bash`·모든 MCP 도구는 거부 규칙(허용 규칙보다 우선)으로 막는다. 그래야 사용자·프로젝트 설정에 허용 규칙이 있어도
+ * '읽은 내용 확인' 카드에서 적용하기 전에 에이전트가 memo_to_ppt·memo_to_xlsx·`docmill memo-doc` 로 문서를 만들 수 없다.
+ */
+export function defaultAgentCommand(writable: string[] = []): string {
+  const win = process.platform === "win32";
+  const head = "claude -p --output-format stream-json --verbose";
+  if (writable.length > 0) {
+    // Claude Code 권한 규칙: `//` 로 시작하면 절대 경로, Edit 규칙은 Write 에도 적용된다.
+    const rules = writable.map((p) => shellQuote(`Edit(/${escapeRulePath(p.split(path.sep).join("/")).replace(/^\/?/, "/")})`, win));
+    const deny = ["Bash", "mcp__*"].map((t) => shellQuote(t, win)).join(" ");
+    return `${head} --strict-mcp-config --disallowedTools ${deny} --allowedTools ${rules.join(" ")}`;
+  }
   const mcp = JSON.stringify({ mcpServers: { docmill: { command: "docmill", args: ["mcp"] } } });
-  const quoted = process.platform === "win32" ? `"${mcp.replace(/"/g, '\\"')}"` : `'${mcp}'`;
-  return `claude -p --output-format stream-json --verbose --mcp-config ${quoted} --allowedTools "mcp__docmill__*"`;
+  return `${head} --mcp-config ${shellQuote(mcp, win)} --allowedTools "mcp__docmill__*"`;
 }
 
 /** 에이전트 stdin 으로 넘길 프롬프트: 열린 탭 목록·활성 파일(절대 경로)과 사용자 메시지. */
@@ -75,6 +104,7 @@ export function buildPrompt(workspace: string, req: ChatRequest): string {
     "사용자가 파일 이름으로 다른 탭을 가리키면 위 목록의 경로를 쓰고, 결과 파일은 새 파일로 저장하세요.",
     ...(req.settingsLines?.length ? ["", ...req.settingsLines] : []),
     ...(req.documents ?? []).flatMap((d) => ["", `문서 내용 (${path.basename(d.path)}, 개인정보는 [주민번호1] 같은 자리표로 가림):`, d.text]),
+    ...(req.extraLines ?? []),
     "",
     "사용자 메시지:",
     req.message,

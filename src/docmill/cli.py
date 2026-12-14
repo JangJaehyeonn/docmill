@@ -237,6 +237,34 @@ def recover_insert_command(
         typer.echo(str(failed))  # studio reads the error JSON from stdout
 
 
+@app.command("memo-doc")
+def memo_doc_command(
+    memo: str = typer.Argument(..., help="문서로 옮길 메모 파일(.md·.txt) 경로"),
+    kind: str = typer.Option(..., "--kind", help="ppt(pptx) 또는 xlsx"),
+    out_dir: str = typer.Option("", "--out-dir", help="결과를 저장할 폴더 (비우면 기본 출력 폴더)"),
+) -> None:
+    """메모로 pptx·xlsx를 만들고 결과를 JSON으로 출력합니다 (studio 그림판 확인 카드가 쓴다). FR-67.
+
+    memo_to_ppt·memo_to_xlsx(FR-66) 도구를 그대로 부르며, 실패하면 error와 step이 담긴 JSON을
+    출력하고 종료 코드 1로 끝냅니다.
+    """
+    import json
+
+    from docmill.runlog import logged
+    from docmill.tools.memo import memo_to_ppt, memo_to_xlsx
+
+    if kind == "ppt":
+        out = logged(memo_to_ppt, ai_used=False)(memo, None, out_dir or None)
+    elif kind == "xlsx":
+        out = logged(memo_to_xlsx, ai_used=False)(memo, None, out_dir or None)
+    else:
+        typer.echo(json.dumps({"error": f"알 수 없는 종류: {kind} (ppt·xlsx)"}, ensure_ascii=False))
+        raise typer.Exit(code=1)
+    typer.echo(out)
+    if "error" in json.loads(out):
+        raise typer.Exit(code=1)
+
+
 @app.command("mask-doc")
 def mask_doc_command() -> None:
     """stdin의 JSON 요청(문서 경로·메시지·이름·대응표)을 가려 JSON으로 출력합니다. FR-39."""

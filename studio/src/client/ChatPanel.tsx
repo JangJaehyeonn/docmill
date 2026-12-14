@@ -8,6 +8,7 @@ import {
   saveThenTranslate,
   type SaveResult,
   sendChat,
+  setMemoStatus,
   setPreviewStatus,
   sourceRef,
   type ChatEvent,
@@ -19,6 +20,7 @@ import {
   TRANSLATE_SAVE_FAILED,
   type VersionComparison,
 } from "./chat";
+import { decideDrawingMemo, DRAWING_SAVE_FAILED, saveDrawingBeforeChat, targetLabel } from "./drawing";
 import type { SentenceRef } from "./sentences";
 
 /** 버전 비교 결과(종류·위치·이전 값·새 값)를 표로 보여준다. */
@@ -112,6 +114,23 @@ export function ChatPanel(props: {
     if (action === "apply") pathsRef.current([path]);
   };
 
+  // '읽은 내용 확인' 카드 (FR-67): 적용하면 메모로 문서를 만들어 새 탭으로 열고, 취소하면 카드만 지운다.
+  const decideMemo = async (action: "apply" | "cancel", memoId: string): Promise<void> => {
+    setItems((s) => setMemoStatus(s, memoId, "working"));
+    const result = await decideDrawingMemo(action, memoId);
+    if (!result.ok) {
+      setItems((s) => setMemoStatus(s, memoId, "pending"));
+      setError(result.error);
+      return;
+    }
+    setItems((s) =>
+      action === "cancel"
+        ? s.filter((it) => !(it.kind === "memo" && it.memoId === memoId))
+        : setMemoStatus(s, memoId, "applied"),
+    );
+    if (action === "apply" && result.path) pathsRef.current([result.path]);
+  };
+
   // 채팅 요청(보내기·제안·번역하기·점검)이 겹치지 않게 동기적으로 잡는 실행 가드.
   // busy state는 렌더가 끝나야 바뀌어 이미 만들어진 핸들러가 옛 값을 보므로 가드로 대신하지 않는다.
   const running = useRef(false);
@@ -138,7 +157,15 @@ export function ChatPanel(props: {
     const message = (override ?? text).trim();
     if (!message || running.current) return;
     if (override === undefined) setText("");
-    await runExclusive(running, () => runChat(message));
+    await runExclusive(running, async () => {
+      // 그림 탭이면 화면의 획을 먼저 저장한다. 저장하지 못하면 보내지 않는다 (FR-67).
+      if (!(await saveDrawingBeforeChat(props.active, props.onSave))) {
+        setError(DRAWING_SAVE_FAILED);
+        if (override === undefined) setText(message);
+        return;
+      }
+      await runChat(message);
+    });
   };
 
   // 저장하지 않은 편집도 번역되도록 먼저 저장하고, 저장에 실패하면 요청을 보내지 않는다.
@@ -259,6 +286,33 @@ export function ChatPanel(props: {
                     type="button"
                     disabled={it.status === "working"}
                     onClick={() => void decide("cancel", it.previewId, it.path)}
+                  >
+                    취소
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : it.kind === "memo" ? (
+            <div key={it.id} data-role="preview-card" className="tool-card">
+              <strong>읽은 내용 확인</strong>
+              <p className="hint">
+                그림에서 읽은 내용이에요 ({it.memo}). 맞으면 적용을 눌러 {targetLabel(it.target)}로 만드세요.
+              </p>
+              <pre className="memo-preview">{it.text}</pre>
+              {it.status === "applied" && <p className="hint">{targetLabel(it.target)}로 만들었어요.</p>}
+              {(it.status === "pending" || it.status === "working") && (
+                <div>
+                  <button
+                    type="button"
+                    disabled={it.status === "working"}
+                    onClick={() => void decideMemo("apply", it.memoId)}
+                  >
+                    적용
+                  </button>
+                  <button
+                    type="button"
+                    disabled={it.status === "working"}
+                    onClick={() => void decideMemo("cancel", it.memoId)}
                   >
                     취소
                   </button>

@@ -7,6 +7,8 @@ import { createLatestGate } from "./similar";
 import { hasOfficePending, officeEdited, officeTrace, takeOfficeEdited, waitOfficeSynced } from "./officeSync";
 import { HwpEditor } from "./HwpEditor";
 import { MemoEditor } from "./MemoEditor";
+import { DrawingEditor } from "./DrawingEditor";
+import { blankDrawingPng, discardDrawingDraft, isDrawingPath, requestNewDrawing } from "./drawing";
 import { isMemoPath, markAgentReload, requestNewMemo } from "./memo";
 import {
   beginSave,
@@ -95,7 +97,8 @@ export function App() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [trashNotice, setTrashNotice] = useState<{ path: string; trash: string } | null>(null);
   const [trashError, setTrashError] = useState<string | null>(null);
-  const [memoNaming, setMemoNaming] = useState(false);
+  // 새 메모·새 그림 이름 입력란 (한 번에 하나만 연다).
+  const [naming, setNaming] = useState<"memo" | "drawing" | null>(null);
   const [memoName, setMemoName] = useState("");
   const [memoError, setMemoError] = useState<string | null>(null);
   const memoFlushers = useRef<Record<string, () => Promise<boolean>>>({});
@@ -168,6 +171,8 @@ export function App() {
         return;
       }
       const moved = await postTrash("/api/trash", deleting.path);
+      // 지운 그림의 초안은 버린다. 같은 이름으로 새 그림을 만들면 새 png 를 읽어야 한다.
+      discardDrawingDraft(deleting.path);
       setTabState((s) => closeTab(s, deleting.path));
       setTrashNotice(moved);
       await refreshOrReport();
@@ -212,16 +217,21 @@ export function App() {
     [refreshOrReport],
   );
 
-  const createNewMemo = async (): Promise<void> => {
-    const result = await requestNewMemo(memoName);
+  const createNewFile = async (): Promise<void> => {
+    const result =
+      naming === "drawing"
+        ? await requestNewDrawing(memoName, await blankDrawingPng())
+        : await requestNewMemo(memoName);
     if ("error" in result) {
       // 입력한 이름은 그대로 두어 다시 시도할 수 있게 한다.
       setMemoError(result.error);
       return;
     }
     setMemoError(null);
-    setMemoNaming(false);
+    setNaming(null);
     setMemoName("");
+    // 같은 경로에 남아 있던 옛 초안(휴지통으로 보낸 그림 등)이 새 그림을 가리지 않게 버린다.
+    discardDrawingDraft(result.path);
     const file = { path: result.path, name: result.name };
     setTabState((s) => openTab(s, file));
     await refreshOrReport();
@@ -268,7 +278,7 @@ export function App() {
   // 열린 문서와 연결된 원본(provenance)이 저장되면 [새 숫자로 고치기]를 제안한다 (FR-37).
   const tabPaths = tabState.tabs.map((t) => t.path).join("\n");
   useEffect(() => {
-    const docs = tabPaths ? tabPaths.split("\n").filter((d) => !isMemoPath(d)) : [];
+    const docs = tabPaths ? tabPaths.split("\n").filter((d) => !isMemoPath(d) && !isDrawingPath(d)) : [];
     let stopped = false;
     let busy = false;
     const check = async (): Promise<void> => {
@@ -302,7 +312,7 @@ export function App() {
   useEffect(() => {
     setSentenceRefs([]);
     setSentenceMessage(null);
-    if (!activePath || isMemoPath(activePath)) return;
+    if (!activePath || isMemoPath(activePath) || isDrawingPath(activePath)) return;
     let stopped = false;
     getJson<unknown>(`/api/sentences?path=${encodeURIComponent(activePath)}`)
       .then((body) => {
@@ -381,6 +391,7 @@ export function App() {
   const activeOffice = active ? /\.(xlsx|pptx|docx)$/i.test(active.path) : false;
   const activeHwp = active ? isHwpPath(active.path) : false;
   const activeMemo = active ? isMemoPath(active.path) : false;
+  const activeDrawing = active ? isDrawingPath(active.path) : false;
   const activeEditing = activeOffice || activeHwp;
   const activeState = active ? editorStates[active.path] : undefined;
 
@@ -415,7 +426,7 @@ export function App() {
 
   const save = async (path: string): Promise<SaveResult> => {
     if (isHwpPath(path)) return (await saveHwp(path)) ? "saved" : "failed";
-    if (isMemoPath(path)) {
+    if (isMemoPath(path) || isDrawingPath(path)) {
       const flush = memoFlushers.current[path];
       return !flush || (await flush()) ? "saved" : "failed";
     }
@@ -758,7 +769,7 @@ export function App() {
             hidden
             aria-hidden="true"
             tabIndex={-1}
-            accept=".xlsx,.pptx,.docx,.hwp,.hwpx"
+            accept=".xlsx,.pptx,.docx,.hwp,.hwpx,.png"
             onChange={(e) => {
               const picked = e.target.files?.[0];
               if (picked) openPicked(picked);
@@ -779,12 +790,12 @@ export function App() {
               설정
             </button>
           </div>
-          {memoNaming ? (
+          {naming ? (
             <form
               className="memo-new"
               onSubmit={(e) => {
                 e.preventDefault();
-                void createNewMemo();
+                void createNewFile();
               }}
             >
               <label>
@@ -797,7 +808,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setMemoNaming(false);
+                  setNaming(null);
                   setMemoError(null);
                 }}
               >
@@ -806,9 +817,14 @@ export function App() {
               {memoError && <p role="alert" className="alert">{memoError}</p>}
             </form>
           ) : (
-            <button type="button" onClick={() => setMemoNaming(true)}>
-              새 메모
-            </button>
+            <div className="side-actions">
+              <button type="button" onClick={() => setNaming("memo")}>
+                새 메모
+              </button>
+              <button type="button" onClick={() => setNaming("drawing")}>
+                새 그림
+              </button>
+            </div>
           )}
           <h2 className="side-title">작업 폴더 파일</h2>
           <ul aria-label="문서 파일 목록" className="file-list">
@@ -963,6 +979,12 @@ export function App() {
             </>
           ) : active && activeMemo ? (
             <MemoEditor
+              key={`${active.path}#${reloads[active.path] ?? 0}`}
+              path={active.path}
+              register={registerMemo}
+            />
+          ) : active && activeDrawing ? (
+            <DrawingEditor
               key={`${active.path}#${reloads[active.path] ?? 0}`}
               path={active.path}
               register={registerMemo}

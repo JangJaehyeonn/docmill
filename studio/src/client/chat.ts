@@ -21,6 +21,16 @@ export type ChatItem =
       path: string;
       summary: string[];
       status: PreviewStatus;
+    }
+  | {
+      /** 그림을 읽어 옮긴 메모의 '읽은 내용 확인' 카드 (FR-67). */
+      kind: "memo";
+      id: number;
+      memoId: string;
+      memo: string;
+      target: "ppt" | "xlsx";
+      text: string;
+      status: PreviewStatus;
     };
 
 /** 미리보기 카드 상태: 결정 대기 / 처리 중 / 적용됨 (취소하면 카드가 사라진다). */
@@ -32,6 +42,7 @@ export type ChatEvent =
   | { type: "sources"; sources: ChatSource[] }
   | { type: "tool_result"; id: string; text: string; paths: string[] }
   | { type: "preview"; id: string; path: string; summary: string[] }
+  | { type: "memo_preview"; id: string; memo: string; target: "ppt" | "xlsx"; text: string }
   | { type: "assistant"; text: string }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -150,6 +161,18 @@ export function applyEvent(items: ChatItem[], event: ChatEvent, nextId: number):
       previewId: event.id,
       path: event.path,
       summary: event.summary,
+      status: "pending",
+    };
+    return [...items, card];
+  }
+  if (event.type === "memo_preview") {
+    const card: ChatItem = {
+      kind: "memo",
+      id: nextId,
+      memoId: event.id,
+      memo: event.memo,
+      target: event.target,
+      text: event.text,
       status: "pending",
     };
     return [...items, card];
@@ -286,6 +309,11 @@ export function setPreviewStatus(
   return items.map((it) =>
     it.kind === "preview" && it.previewId === previewId ? { ...it, status } : it,
   );
+}
+
+/** 그림 메모 확인 카드의 상태를 바꾼다. */
+export function setMemoStatus(items: ChatItem[], memoId: string, status: PreviewStatus): ChatItem[] {
+  return items.map((it) => (it.kind === "memo" && it.memoId === memoId ? { ...it, status } : it));
 }
 
 /** 미리보기를 적용(apply)하거나 취소(cancel)한다. 성공하면 true. */
