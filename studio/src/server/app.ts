@@ -18,6 +18,7 @@ import {
   defaultAgentCommand,
   OUTPUT_SUBDIR,
   runAgent,
+  writeLimitArgs,
   type ChatEvent,
   type ChatRequest,
 } from "./chat.js";
@@ -46,6 +47,7 @@ import {
   DRAWING_GENERATION_HEADER,
   DrawingGenerations,
   drawingPromptLines,
+  drawingSize,
   drawingTarget,
   dropAllMemoSnapshotsSync,
   dropMemoSnapshot,
@@ -58,6 +60,10 @@ import {
   pickDrawingMemo,
   runMemoDoc,
   safeOutputDir,
+  strokesPathFor,
+  lockPath,
+  takeDrawingStrokes,
+  type CanvasSize,
   type PendingMemo,
 } from "./drawing.js";
 
@@ -742,121 +748,192 @@ async function chat(
   // 그림 탭이 활성이면 에이전트가 그림을 읽어 `<그림 이름>.memo.md` 에 옮겨 적게 한다 (FR-67).
   const drawing = active && isDrawingFile(active) ? active : null;
   const memoRel = drawing ? memoPathFor(drawing) : null;
-  const memoAbs = memoRel ? path.join(root, ...memoRel.split("/")) : null;
-  const target = drawingTarget(body.message);
-  const memoBefore = memoAbs ? await memoStamp(memoAbs) : null;
-  // 그림은 글자 문서가 아니므로 가린 문서 내용에 넣지 않는다.
-  const docTabs = tabs.filter((t) => !isDrawingFile(t));
-  // 개인정보를 가린 문서 내용만 에이전트에 넘긴다. 가리지 못하면 원문을 보내지 않고 멈춘다.
-  const masked = await maskInput({
-    paths: docTabs.map((t) => path.join(root, ...t.split("/"))),
-    message: body.message,
-    names: registeredNames(process.env),
-    table: maskTable,
-  });
-  if (!masked) return sendJson(res, 502, { error: "개인정보를 가리지 못해 에이전트에 보내지 않았어요." });
-  maskTable = masked.table;
-  const table = maskTable;
-  const prompt = buildPrompt(root, {
-    message: masked.message,
-    tabs,
-    active,
-    documents: masked.documents.map((d, i) => ({ path: docTabs[i] ?? d.path, text: d.text })),
-    settingsLines: settingsLines(await readSettings(root)),
-    extraLines: drawing && memoAbs ? drawingPromptLines(path.join(root, ...drawing.split("/")), memoAbs, target) : [],
-  });
-  res.writeHead(200, {
-    "content-type": "application/x-ndjson; charset=utf-8",
-    "cache-control": "no-store",
-  });
+  // 같은 그림의 채팅은 획 파일을 처리하고 지울 때까지 차례로 실행한다 (FR-68).
+  // 잠금을 기다리는 동안 연결이 끊긴 요청은 에이전트를 시작하지 않는다.
   const abort = new AbortController();
   res.on("close", () => abort.abort());
-  // 경로 확인이 비동기라 순서가 뒤바뀌지 않도록 이벤트를 한 줄로 이어서 보낸다.
-  let queue: Promise<void> = Promise.resolve();
-  const send = async (e: ChatEvent): Promise<void> => {
-    const info = e.type === "tool_result" ? parsePreview(e.text) : null;
-    const reg = info ? await registerPreview(pendingPreviews, root, info) : null;
-    const failed: string[] = [];
-    if (e.type === "tool_result" && info && reg) {
-      // 사본에 적용된 결과: 적용하기 전에 사본의 자리표를 원래 값으로 되돌린다.
-      const copyRel = pendingPreviews.get(reg.id)?.copy;
-      const restored = copyRel ? await unmaskFile(path.join(root, ...copyRel.split("/")), table) : false;
-      if (!restored) {
-        pendingPreviews.delete(reg.id);
+  const unlock = drawing ? await lockPath(path.join(root, ...strokesPathFor(drawing).split("/"))) : null;
+  try {
+    if (abort.signal.aborted) return;
+    const memoAbs = memoRel ? path.join(root, ...memoRel.split("/")) : null;
+    const target = drawingTarget(body.message);
+    const memoBefore = memoAbs ? await memoStamp(memoAbs) : null;
+    // 그려 달라는 요청은 그림을 바꾸지 않고 `<그림 이름>.strokes.json` 에 획만 남기게 한다 (FR-68).
+    const generation = drawing ? drawingGenerations.current(drawing) : "0";
+    const size = drawing ? await drawingSize(path.join(root, ...drawing.split("/"))) : null;
+    const strokesRel = drawing && size ? strokesPathFor(drawing) : null;
+    const strokesAbs = strokesRel ? path.join(root, ...strokesRel.split("/")) : null;
+    // 사용자 파일이 이미 그 경로에 있으면 에이전트가 덮어쓰지 못하게 요청을 멈추고 안내한다.
+    // 내용은 읽지 않고 lstat 만으로 거부한다 (큰 파일을 읽느라 잠금을 오래 쥐지 않게).
+    if (strokesAbs && (await fs.lstat(strokesAbs).then(() => true, () => false))) {
+      return sendJson(res, 409, {
+        error: `이미 ${strokesRel} 파일이 있어 그림을 그릴 수 없어요. 파일 이름을 바꾸거나 옮긴 뒤 다시 시도해 주세요.`,
+      });
+    }
+    // 그림은 글자 문서가 아니므로 가린 문서 내용에 넣지 않는다.
+    const docTabs = tabs.filter((t) => !isDrawingFile(t));
+    // 개인정보를 가린 문서 내용만 에이전트에 넘긴다. 가리지 못하면 원문을 보내지 않고 멈춘다.
+    const masked = await maskInput({
+      paths: docTabs.map((t) => path.join(root, ...t.split("/"))),
+      message: body.message,
+      names: registeredNames(process.env),
+      table: maskTable,
+    });
+    if (!masked) return sendJson(res, 502, { error: "개인정보를 가리지 못해 에이전트에 보내지 않았어요." });
+    maskTable = masked.table;
+    const table = maskTable;
+    const prompt = buildPrompt(root, {
+      message: masked.message,
+      tabs,
+      active,
+      documents: masked.documents.map((d, i) => ({ path: docTabs[i] ?? d.path, text: d.text })),
+      settingsLines: settingsLines(await readSettings(root)),
+      extraLines:
+        drawing && memoAbs
+          ? drawingPromptLines(
+              path.join(root, ...drawing.split("/")),
+              memoAbs,
+              target,
+              strokesAbs && size ? { abs: strokesAbs, size } : undefined,
+            )
+          : [],
+    });
+    res.writeHead(200, {
+      "content-type": "application/x-ndjson; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    // 경로 확인이 비동기라 순서가 뒤바뀌지 않도록 이벤트를 한 줄로 이어서 보낸다.
+    let queue: Promise<void> = Promise.resolve();
+    const send = async (e: ChatEvent): Promise<void> => {
+      const info = e.type === "tool_result" ? parsePreview(e.text) : null;
+      const reg = info ? await registerPreview(pendingPreviews, root, info) : null;
+      const failed: string[] = [];
+      if (e.type === "tool_result" && info && reg) {
+        // 사본에 적용된 결과: 적용하기 전에 사본의 자리표를 원래 값으로 되돌린다.
+        const copyRel = pendingPreviews.get(reg.id)?.copy;
+        const restored = copyRel ? await unmaskFile(path.join(root, ...copyRel.split("/")), table) : false;
+        if (!restored) {
+          pendingPreviews.delete(reg.id);
+          if (!res.writableEnded) {
+            res.write(
+              JSON.stringify({ type: "error", message: `개인정보 자리표를 되돌리지 못해 미리보기를 취소했어요: ${reg.rel}` }) +
+                "\n",
+            );
+          }
+          return;
+        }
+        // 원본은 건드리지 않고(경로 알림 없이) 결과 뒤에 미리보기 카드를 보낸다.
         if (!res.writableEnded) {
-          res.write(
-            JSON.stringify({ type: "error", message: `개인정보 자리표를 되돌리지 못해 미리보기를 취소했어요: ${reg.rel}` }) +
-              "\n",
-          );
+          res.write(JSON.stringify({ ...e, text: unmaskText(e.text, table), paths: [] }) + "\n");
         }
-        return;
+        e = { type: "preview", id: reg.id, path: reg.rel, summary: info.summary.map((s) => unmaskText(s, table)) };
+      } else if (e.type === "tool_result") {
+        // 작업 폴더 안의 문서 파일만 상대 경로로 바꿔 알린다.
+        const rel: string[] = [];
+        for (const p of e.paths) {
+          try {
+            const r = await resolveInWorkspace(root, p);
+            // 그림 메모는 탭으로 열지 않고 끝난 뒤 '읽은 내용 확인' 카드로 보여 준다.
+            if (r !== memoRel) rel.push(r);
+          } catch {
+            // 작업 폴더 밖·문서가 아닌 경로는 무시한다.
+          }
+        }
+        // 파일이 바뀌었을 수 있으니 열린 편집 세션 키를 버려 다시 열 때 새 내용을 읽게 한다.
+        for (const r of rel) {
+          sessionKeys.delete(r);
+          // 에이전트가 문서에 쓴 자리표는 원래 값으로 되돌린다. 되돌리지 못하면 완료로 알리지 않는다.
+          if (isDrawingFile(r)) continue; // 그림에는 글자 자리표가 없다
+          if (!(await unmaskFile(path.join(root, ...r.split("/")), table))) failed.push(r);
+        }
+        e = { ...e, paths: rel.filter((r) => !failed.includes(r)) };
+      } else if (e.type === "sources") {
+        // 답의 출처는 작업 폴더 안의 문서만 남기고 작업 폴더 기준 경로로 맞춘다 (FR-61).
+        const kept = [];
+        for (const s of e.sources) {
+          try {
+            kept.push({ ...s, path: await resolveInWorkspace(root, s.path) });
+          } catch {
+            // 작업 폴더 밖·없는 문서는 출처 링크로 보이지 않는다.
+          }
+        }
+        if (kept.length === 0) return;
+        e = { ...e, sources: kept };
       }
-      // 원본은 건드리지 않고(경로 알림 없이) 결과 뒤에 미리보기 카드를 보낸다.
-      if (!res.writableEnded) {
-        res.write(JSON.stringify({ ...e, text: unmaskText(e.text, table), paths: [] }) + "\n");
+      if (failed.length > 0 && !res.writableEnded) {
+        const message = `개인정보 자리표를 되돌리지 못한 문서가 있어요: ${failed.join(", ")}`;
+        res.write(JSON.stringify({ type: "error", message }) + "\n");
       }
-      e = { type: "preview", id: reg.id, path: reg.rel, summary: info.summary.map((s) => unmaskText(s, table)) };
-    } else if (e.type === "tool_result") {
-      // 작업 폴더 안의 문서 파일만 상대 경로로 바꿔 알린다.
-      const rel: string[] = [];
-      for (const p of e.paths) {
-        try {
-          const r = await resolveInWorkspace(root, p);
-          // 그림 메모는 탭으로 열지 않고 끝난 뒤 '읽은 내용 확인' 카드로 보여 준다.
-          if (r !== memoRel) rel.push(r);
-        } catch {
-          // 작업 폴더 밖·문서가 아닌 경로는 무시한다.
+      if (e.type === "assistant") e = { ...e, text: unmaskText(e.text, table) };
+      else if (e.type === "tool_result") e = { ...e, text: unmaskText(e.text, table) };
+      if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
+    };
+    const held: ChatEvent[] = [];
+    if (abort.signal.aborted) return;
+    await runAgent({
+      command: agentCommand(opts.agentCmd, [memoAbs, strokesAbs].filter((p): p is string => p !== null)),
+      cwd: root,
+      prompt,
+      signal: abort.signal,
+      emit: (e) => {
+        // 문서를 되돌리는 결과는 에이전트가 끝날 때까지 붙잡아 둔다. 실행 중에 복원하면 에이전트의 저장을 덮어쓸 수 있다.
+        // 순서가 바뀌지 않도록 한 번 붙잡기 시작하면 뒤따르는 이벤트도 함께 붙잡는다.
+        if (held.length > 0 || (e.type === "tool_result" && (e.paths.length > 0 || parsePreview(e.text)))) {
+          held.push(e);
+          return;
+        }
+        queue = queue.then(() => send(e));
+      },
+    });
+    await queue;
+    for (const e of held) await send(e);
+    // 메모 후처리가 실패해도 획 파일은 검사하고 지운다.
+    if (memoRel && memoAbs) {
+      try {
+        await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
+      } catch {
+        if (!res.writableEnded) {
+          res.write(JSON.stringify({ type: "error", message: `그림 메모를 처리하지 못했어요: ${memoRel}` }) + "\n");
         }
       }
-      // 파일이 바뀌었을 수 있으니 열린 편집 세션 키를 버려 다시 열 때 새 내용을 읽게 한다.
-      for (const r of rel) {
-        sessionKeys.delete(r);
-        // 에이전트가 문서에 쓴 자리표는 원래 값으로 되돌린다. 되돌리지 못하면 완료로 알리지 않는다.
-        if (isDrawingFile(r)) continue; // 그림에는 글자 자리표가 없다
-        if (!(await unmaskFile(path.join(root, ...r.split("/")), table))) failed.push(r);
-      }
-      e = { ...e, paths: rel.filter((r) => !failed.includes(r)) };
-    } else if (e.type === "sources") {
-      // 답의 출처는 작업 폴더 안의 문서만 남기고 작업 폴더 기준 경로로 맞춘다 (FR-61).
-      const kept = [];
-      for (const s of e.sources) {
-        try {
-          kept.push({ ...s, path: await resolveInWorkspace(root, s.path) });
-        } catch {
-          // 작업 폴더 밖·없는 문서는 출처 링크로 보이지 않는다.
-        }
-      }
-      if (kept.length === 0) return;
-      e = { ...e, sources: kept };
     }
-    if (failed.length > 0 && !res.writableEnded) {
-      const message = `개인정보 자리표를 되돌리지 못한 문서가 있어요: ${failed.join(", ")}`;
-      res.write(JSON.stringify({ type: "error", message }) + "\n");
+    if (drawing && strokesAbs && size) {
+      const same = drawingGenerations.current(drawing) === generation;
+      // 시작할 때 획 파일이 없었으므로(있으면 위에서 409) 기준 상태는 null 이다.
+      await sendDrawingStrokes(res, drawing, strokesAbs, null, size, same);
     }
-    if (e.type === "assistant") e = { ...e, text: unmaskText(e.text, table) };
-    else if (e.type === "tool_result") e = { ...e, text: unmaskText(e.text, table) };
-    if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
-  };
-  const held: ChatEvent[] = [];
-  await runAgent({
-    command: opts.agentCmd || defaultAgentCommand(memoAbs ? [memoAbs] : []),
-    cwd: root,
-    prompt,
-    signal: abort.signal,
-    emit: (e) => {
-      // 문서를 되돌리는 결과는 에이전트가 끝날 때까지 붙잡아 둔다. 실행 중에 복원하면 에이전트의 저장을 덮어쓸 수 있다.
-      // 순서가 바뀌지 않도록 한 번 붙잡기 시작하면 뒤따르는 이벤트도 함께 붙잡는다.
-      if (held.length > 0 || (e.type === "tool_result" && (e.paths.length > 0 || parsePreview(e.text)))) {
-        held.push(e);
-        return;
-      }
-      queue = queue.then(() => send(e));
-    },
-  });
-  await queue;
-  for (const e of held) await send(e);
-  if (memoRel && memoAbs) await sendDrawingMemo(res, root, memoRel, memoAbs, memoBefore, target, table);
-  res.end();
+    res.end();
+  } finally {
+    unlock?.();
+  }
+}
+
+/**
+ * 채팅 에이전트 명령. 그림 세션(`writable` 이 있음)이면 사용자가 정한 명령에도 같은 쓰기 제한 인자를 붙여
+ * 메모·획 파일 밖의 쓰기와 Bash·MCP 도구를 막는다 (FR-67·FR-68).
+ */
+export function agentCommand(custom: string | undefined, writable: string[]): string {
+  if (!custom) return defaultAgentCommand(writable);
+  return writable.length > 0 ? `${custom} ${writeLimitArgs(writable)}` : custom;
+}
+
+/** 에이전트가 획 파일을 새로 남겼으면 검사해 '그림 미리보기' 카드 이벤트나 오류를 보낸다. 획 파일은 지운다 (FR-68). */
+async function sendDrawingStrokes(
+  res: http.ServerResponse,
+  drawing: string,
+  strokesAbs: string,
+  before: string | null,
+  size: CanvasSize,
+  sameDrawing: boolean,
+): Promise<void> {
+  const checked = await takeDrawingStrokes(strokesAbs, before, size);
+  if (!checked || res.writableEnded) return;
+  const event: ChatEvent = !sameDrawing
+    ? { type: "error", message: "채팅 중에 그림이 바뀌어 획을 적용하지 않았어요." }
+    : "error" in checked
+      ? { type: "error", message: checked.error }
+      : { type: "strokes_preview", drawing, width: size.width, height: size.height, strokes: checked.strokes };
+  res.write(JSON.stringify(event) + "\n");
 }
 
 /** 에이전트가 그림 메모를 새로 쓰거나 바꿨으면 자리표를 되돌린 뒤 '읽은 내용 확인' 카드를 보낸다. */

@@ -420,3 +420,4 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
 .drawing-editor .editor-bar button[aria-pressed="true"] { font-weight: 700; outline: 2px solid currentColor; }
 .drawing-canvas { display: block; max-width: 100%; height: auto; margin: 8px; background: #fff; border: 1px solid #ccc; touch-action: none; cursor: crosshair; }
 .memo-preview { white-space: pre-wrap; max-height: 240px; overflow: auto; }
+.strokes-preview { display: block; max-width: 100%; height: auto; border: 1px solid #ddd; background: #fff; }

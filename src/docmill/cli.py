@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import typer
@@ -56,9 +57,47 @@ def suggest(path: str = typer.Argument(..., help="제안을 받을 문서 경로
     typer.echo(suggest_actions(path))
 
 
-@app.command("agent")
+_LIMIT_FLAG = "--strict-mcp-config"
+_LIMIT_LISTS = ("--disallowedTools", "--allowedTools")
+_TOOL_RULE = re.compile(r"^(mcp__[\w*]*|[A-Z]\w*)(\(.*\))?$")
+
+
+def split_limit_args(tokens: list[str]) -> tuple[str, dict[str, list[str]]]:
+    """studio 쓰기 제한 인자를 질문과 나눈다. 돌려주는 값은 (질문, 옵션별 값 목록)이다.
+
+    `--disallowedTools`·`--allowedTools`는 Claude Code처럼 뒤따르는 도구 규칙(`Bash`, `mcp__*`,
+    `Edit(//경로)`)을 여러 개 받는다. 모르는 옵션은 사용법 오류로 알린다.
+    """
+    limits: dict[str, list[str]] = {_LIMIT_FLAG: [], **{k: [] for k in _LIMIT_LISTS}}
+    words: list[str] = []
+    current: str | None = None
+    for token in tokens:
+        if token == _LIMIT_FLAG:
+            limits[_LIMIT_FLAG].append("true")
+            current = None
+        elif token in _LIMIT_LISTS:
+            current = token
+        elif token.startswith("--"):
+            raise typer.BadParameter(f"알 수 없는 옵션입니다: {token}")
+        elif current and _TOOL_RULE.match(token):
+            limits[current].append(token)
+        else:
+            current = None
+            words.append(token)
+    return " ".join(words), limits
+
+
+_AGENT_ARGS = typer.Argument(
+    None, help="질문 (없으면 표준 입력에서 읽는다). studio 쓰기 제한 인자도 함께 받는다."
+)
+
+
+@app.command(
+    "agent",
+    context_settings={"ignore_unknown_options": True},
+)
 def agent_command(
-    question: str = typer.Argument("", help="질문 (없으면 표준 입력에서 읽는다)"),
+    args: list[str] | None = _AGENT_ARGS,
     workspace: str = typer.Option(
         "", "--workspace", help="작업 폴더 (없으면 DOCMILL_STUDIO_WORKSPACE·현재 폴더)"
     ),
@@ -66,11 +105,22 @@ def agent_command(
     """질문에 작업 폴더 문서를 근거로 답하고 stream-json으로 출력합니다. FR-61.
 
     studio 채팅에 `DOCMILL_STUDIO_AGENT_CMD="docmill agent"`로 붙여 쓴다.
+    그림 세션에서 studio가 붙이는 쓰기 제한 인자(`--strict-mcp-config`, `--disallowedTools ...`,
+    `--allowedTools ...`)도 받는다.
+    제한이 있으면 문서 작성 도구를 건너뛰고 읽기 질문에만 답한다 (FR-68).
     """
     import sys
 
     from docmill.agent import json_line, run_agent
 
+    tokens = list(args or [])
+    tail: list[str] = []
+    if "--" in sys.argv[1:]:  # Click은 `--`를 지우므로 argv에서 경계를 찾는다
+        rest = sys.argv[sys.argv.index("--") + 1 :]
+        if rest and tokens[-len(rest) :] == rest:
+            tail, tokens = rest, tokens[: len(tokens) - len(rest)]
+    question, limits = split_limit_args(tokens)
+    question = " ".join([w for w in (question, *tail) if w])
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -80,7 +130,7 @@ def agent_command(
         sys.stdout.flush()
 
     prompt = question or sys.stdin.read()
-    run_agent(prompt, emit, workspace or None)
+    run_agent(prompt, emit, workspace or None, restricted=any(limits.values()))
 
 
 @app.command("similar")

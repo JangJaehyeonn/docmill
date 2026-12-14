@@ -86,3 +86,37 @@ def test_mcp_default_runs_stdio(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _capture_run(monkeypatch)
     assert runner.invoke(app, ["mcp"]).exit_code == 0
     assert calls == [((), {})]
+
+
+def test_agent_accepts_studio_write_limit_args(monkeypatch: pytest.MonkeyPatch) -> None:
+    import docmill.agent
+
+    seen: list[str] = []
+    flags: list[bool] = []
+
+    def fake(prompt: str, emit: object, ws: object, restricted: bool = False) -> None:
+        seen.append(prompt)
+        flags.append(restricted)
+
+    monkeypatch.setattr(docmill.agent, "run_agent", fake)
+    args = ["agent", "--strict-mcp-config", "--disallowedTools", "Bash", "mcp__*"]
+    result = runner.invoke(app, [*args, "--allowedTools", "Write", "질문"])
+    assert result.exit_code == 0, result.output
+    assert seen == ["질문"]
+    assert flags == [True]  # 제한 인자가 있으면 문서 작성 도구를 막는다
+    assert runner.invoke(app, ["agent", "summarize"]).exit_code == 0
+    assert seen[-1] == "summarize" and flags[-1] is False
+    result = runner.invoke(app, ["agent", "--allowedTools", "Write", "summarize"])
+    assert result.exit_code == 0 and seen[-1] == "summarize"
+
+
+def test_restricted_agent_skips_document_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    from docmill.agent import graph
+
+    state: graph.AgentState = {"intent": "task", "restricted": True}
+    assert graph._after_classify(state) == "search"
+    assert graph._after_classify({"intent": "task"}) == "task"
+
+
+def test_agent_rejects_unknown_option() -> None:
+    assert runner.invoke(app, ["agent", "--nope", "질문"]).exit_code == 2
