@@ -763,8 +763,8 @@ async function chat(
     const size = drawing ? await drawingSize(path.join(root, ...drawing.split("/"))) : null;
     const strokesRel = drawing && size ? strokesPathFor(drawing) : null;
     const strokesAbs = strokesRel ? path.join(root, ...strokesRel.split("/")) : null;
-    const strokesBefore = strokesAbs ? await memoStamp(strokesAbs) : null;
     // 사용자 파일이 이미 그 경로에 있으면 에이전트가 덮어쓰지 못하게 요청을 멈추고 안내한다.
+    // 내용은 읽지 않고 lstat 만으로 거부한다 (큰 파일을 읽느라 잠금을 오래 쥐지 않게).
     if (strokesAbs && (await fs.lstat(strokesAbs).then(() => true, () => false))) {
       return sendJson(res, 409, {
         error: `이미 ${strokesRel} 파일이 있어 그림을 그릴 수 없어요. 파일 이름을 바꾸거나 옮긴 뒤 다시 시도해 주세요.`,
@@ -899,7 +899,8 @@ async function chat(
     }
     if (drawing && strokesAbs && size) {
       const same = drawingGenerations.current(drawing) === generation;
-      await sendDrawingStrokes(res, drawing, strokesAbs, strokesBefore, size, same);
+      // 시작할 때 획 파일이 없었으므로(있으면 위에서 409) 기준 상태는 null 이다.
+      await sendDrawingStrokes(res, drawing, strokesAbs, null, size, same);
     }
     res.end();
   } finally {
