@@ -24,9 +24,7 @@ from typing import Any
 
 import pytest
 
-# studio 픽스처(start_studio·page): 이 초안 폴더에는 conftest가 없어 직접 가져온다.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-pytest_plugins = ["tests.acceptance.conftest"]
+# studio 픽스처(start_studio·page)는 tests/acceptance/conftest.py에서 자동으로 온다.
 
 FAKE_AGENT = textwrap.dedent(
     """
